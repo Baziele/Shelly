@@ -89,9 +89,12 @@ for (const shell of E2E_SHELLS) {
       await driver.press('esc');
       await driver.waitFor((rows) => promptRow(rows) === `$ echo pid=${pid} turn=2`, 'the line back after the agent input closed');
 
-      // Any other key first, and `__` is text on the line like any other.
-      await driver.type('x__');
-      await driver.waitFor((rows) => promptRow(rows) === `$ echo pid=${pid} turn=2x__`, 'the underscores on the line');
+      // The line put back is not a placed one: `__` now is text on it.
+      await driver.type('__');
+      await driver.waitFor((rows) => promptRow(rows) === `$ echo pid=${pid} turn=2__`, 'the underscores on the line');
+      // Nor after any other key.
+      await driver.type(' x__');
+      await driver.waitFor((rows) => promptRow(rows) === `$ echo pid=${pid} turn=2__ x__`, 'more underscores on the line');
       assert.ok(!(await driver.lines()).some((row) => row.includes('rewriting:')), 'the input did not open');
     });
 

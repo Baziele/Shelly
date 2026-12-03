@@ -556,9 +556,18 @@ export class Shelly {
       } else if (action.type === 'ask') {
         void this.askLine(action.pending);
         return;
-      } else if (action.onPlacedLine && this.lineEditor?.canCapture && this.lineEditor.isAtPrompt) {
-        // Asking again about the command Shelly just placed: take it, as the rewrite hotkey does.
-        void this.startRewrite(action.remainder, action.trigger);
+      } else if (action.onPlacedLine) {
+        if (this.lineEditor?.canCapture && this.lineEditor.isAtPrompt) {
+          // Asking again about the command Shelly just placed: take it, as the rewrite hotkey does.
+          void this.startRewrite(action.remainder, action.trigger);
+        } else {
+          // The line cannot be taken now: the trigger is text on it, and the keys after it go on as typed.
+          this.detector.markLineUnknown();
+          this.writeToShell(action.trigger);
+          if (action.remainder) {
+            this.routeToShell(this.detector.push(action.remainder));
+          }
+        }
         return;
       } else {
         void this.openOverlay(action.trigger, action.remainder);

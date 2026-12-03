@@ -27,7 +27,11 @@ after(() => rmSync(home, { recursive: true, force: true }));
 
 interface Internals {
   mode: string;
-  lineEditor: { replace(text: string): Promise<void>; restore(line: { buffer: string; cursor: number }): Promise<void> };
+  lineEditor: {
+    replace(text: string): Promise<void>;
+    restore(line: { buffer: string; cursor: number }): Promise<void>;
+    tryCapture(): Promise<{ status: string; reason?: string }>;
+  };
   openOverlay(trigger: string, remainder: string, rewrite?: OpenInput['rewrite']): Promise<void>;
   overlayLoad: Promise<unknown> | undefined;
   open: OpenInput | undefined;
@@ -483,6 +487,37 @@ describe('keys typed while Shelly sets the shell\'s line', () => {
     finish();
     await sleep(20);
     assert.ok(!sent(t).includes('rm -rf x'), JSON.stringify(t.toShell));
+  });
+
+  it('a trigger right after a placed command whose capture fails: the trigger is text on the line', async () => {
+    const t = atZshPrompt();
+    t.internals.lineEditor.replace = () => Promise.resolve();
+    t.internals.lineEditor.tryCapture = () => Promise.resolve({ status: 'failed', reason: 'no-answer' });
+    const claim = take(t.internals);
+    t.internals.release(setLine, claim);
+    await until(() => t.internals.mode === 'shell', 'the shell back');
+    t.type('__');
+    await until(() => sent(t).endsWith('__'), 'the trigger on the line');
+    assert.equal(t.internals.mode, 'shell');
+    // The line is not a placed one any more: one more underscore is text too (after asking the shell).
+    t.type('_');
+    await until(() => sent(t).replace(/[^_]/g, '') === '___', `the underscore on the line: ${JSON.stringify(t.toShell)}`, 2000);
+    assert.equal(t.internals.mode, 'shell');
+    await t.stop();
+  });
+
+  it('a trigger right after a placed command that cannot be taken (not at the prompt): text, never an input on the line', async () => {
+    const t = atZshPrompt();
+    t.internals.lineEditor.replace = () => Promise.resolve();
+    const claim = take(t.internals);
+    t.internals.release(setLine, claim);
+    await until(() => t.internals.mode === 'shell', 'the shell back');
+    Object.defineProperty(t.internals.lineEditor, 'isAtPrompt', { get: () => false, configurable: true });
+    t.type('::x');
+    await sleep(5);
+    assert.ok(sent(t).endsWith('::x'), JSON.stringify(t.toShell));
+    assert.equal(t.internals.mode, 'shell');
+    await t.stop();
   });
 
   it('a rewrite whose input cannot open: keys typed while its line goes back wait for it', async () => {
