@@ -3,7 +3,9 @@
  * hands the input line to Shelly (for example `::`).
  *
  * A trigger only counts when it is typed at the start of an empty shell input
- * line, so `std::vector` or `a::b` reach the shell untouched. While a trigger
+ * line, so `std::vector` or `a::b` reach the shell untouched; or straight
+ * after a command Shelly placed on the line, before any other key (see
+ * markLinePlaced). While a trigger
  * could still be forming, its first characters are held back rather than
  * forwarded; the caller should call `release()` if nothing follows promptly.
  *
@@ -29,7 +31,17 @@
 
 export type TriggerAction =
   | { readonly type: 'forward'; readonly data: string }
-  | { readonly type: 'trigger'; readonly trigger: string; readonly remainder: string }
+  | {
+      readonly type: 'trigger';
+      readonly trigger: string;
+      readonly remainder: string;
+      /**
+       * Typed straight after a line Shelly placed (markLinePlaced), with
+       * nothing else typed since: the caller takes that line, as the rewrite
+       * hotkey does, instead of opening on an empty one.
+       */
+      readonly onPlacedLine?: true;
+    }
   /**
    * A trigger could begin on a line whose contents are unknown: ask the
    * shell, then push `pending` (the rest of the input, that character first)
@@ -124,6 +136,8 @@ export class TriggerDetector {
   private mayAskShell = false;
   /** Characters typed on the current line, valid while the line is not unknown. */
   private typedLength = 0;
+  /** The line is exactly as Shelly placed it, cursor at the end, no key since. */
+  private placed = false;
 
   constructor(options: TriggerDetectorOptions) {
     if (options.triggers.some((trigger) => trigger.length === 0)) {
@@ -162,7 +176,7 @@ export class TriggerDetector {
           if (forward) {
             actions.push({ type: 'forward', data: forward });
           }
-          actions.push({ type: 'trigger', trigger: candidate, remainder: characters.slice(index + 1).join('') });
+          actions.push(this.triggered(candidate, characters.slice(index + 1).join('')));
           return actions;
         }
         if (this.isTriggerPrefix(candidate)) {
@@ -190,12 +204,12 @@ export class TriggerDetector {
         return actions;
       }
 
-      if (this.isLineEmpty && this.couldStartTrigger(character) && this.isEnabled()) {
+      if ((this.isLineEmpty || this.placed) && this.couldStartTrigger(character) && this.isEnabled()) {
         if (this.triggers.includes(character)) {
           if (forward) {
             actions.push({ type: 'forward', data: forward });
           }
-          actions.push({ type: 'trigger', trigger: character, remainder: characters.slice(index + 1).join('') });
+          actions.push(this.triggered(character, characters.slice(index + 1).join('')));
           return actions;
         }
         this.held = character;
@@ -224,6 +238,7 @@ export class TriggerDetector {
   markLineEmpty(): void {
     this.lineUnknown = false;
     this.typedLength = 0;
+    this.placed = false;
   }
 
   /**
@@ -233,6 +248,19 @@ export class TriggerDetector {
   markLineTyped(length: number): void {
     this.lineUnknown = false;
     this.typedLength = length;
+    this.placed = false;
+  }
+
+  /**
+   * Tell the detector Shelly put a command of `length` characters on the
+   * line, cursor at the end. Until the next key, a trigger typed there
+   * counts, with `onPlacedLine` (a command never ends in `::` or `__` as
+   * typed by hand), so the user can ask again about the command they were
+   * just given. After any other key it is a line like any typed one.
+   */
+  markLinePlaced(length: number): void {
+    this.markLineTyped(length);
+    this.placed = length > 0;
   }
 
   /**
@@ -242,11 +270,18 @@ export class TriggerDetector {
   markLineUnknown(): void {
     this.lineUnknown = true;
     this.mayAskShell = true;
+    this.placed = false;
   }
 
   /** The shell's input line is known to be empty: nothing typed on it, or all of it deleted. */
   get isLineEmpty(): boolean {
     return !this.lineUnknown && this.typedLength === 0;
+  }
+
+  private triggered(trigger: string, remainder: string): TriggerAction {
+    const onPlacedLine = this.placed && !this.isLineEmpty;
+    this.placed = false;
+    return { type: 'trigger', trigger, remainder, ...(onPlacedLine ? { onPlacedLine: true as const } : {}) };
   }
 
   private couldStartTrigger(character: string): boolean {
@@ -259,6 +294,7 @@ export class TriggerDetector {
 
   private track(text: string): void {
     for (const { text: character } of tokenize(text)) {
+      this.placed = false;
       switch (character) {
         case CARRIAGE_RETURN:
         case LINE_FEED:

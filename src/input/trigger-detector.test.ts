@@ -28,6 +28,35 @@ describe('TriggerDetector', () => {
     assert.equal(triggered(subject.push('__'))?.type, 'trigger');
   });
 
+  it('fires right after a line Shelly placed, saying so, and only until another key', () => {
+    const subject = detector();
+    subject.markLinePlaced(8);
+    assert.equal(subject.push('_').length, 0, 'held: a trigger may be forming');
+    assert.deepEqual(subject.push('_'), [{ type: 'trigger', trigger: '__', remainder: '', onPlacedLine: true }]);
+
+    subject.markLinePlaced(8);
+    assert.deepEqual(subject.push('::why'), [{ type: 'trigger', trigger: '::', remainder: 'why', onPlacedLine: true }]);
+
+    subject.markLinePlaced(8);
+    assert.equal(forwarded(subject.push(' __init__')), ' __init__', 'a key first: text like any other');
+
+    subject.markLinePlaced(8);
+    subject.push('_');
+    assert.equal(subject.release(), '_', 'a lone underscore goes to the shell');
+    assert.equal(forwarded(subject.push('_')), '_', 'and the line is no longer as placed');
+
+    subject.markLinePlaced(8);
+    subject.markLineTyped(8);
+    assert.equal(triggered(subject.push('__')), undefined, 'a line set by hand since is not a placed one');
+  });
+
+  it('opens on an empty line as before after a placed line is cleared', () => {
+    const subject = detector();
+    subject.markLinePlaced(2);
+    subject.push('\u0015');
+    assert.deepEqual(subject.push('__'), [{ type: 'trigger', trigger: '__', remainder: '' }]);
+  });
+
   it('ignores triggers in the middle of a command', () => {
     const subject = detector();
     assert.equal(forwarded(subject.push('std::vector')), 'std::vector');
