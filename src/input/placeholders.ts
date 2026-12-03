@@ -74,10 +74,13 @@ export const findPlaceholders = (line: string): Slot[] => {
   for (const match of line.matchAll(PLACEHOLDER)) {
     const name = match[1]!;
     const start = match.index;
-    if (name.length > MAX_NAME || line[start - 1] === '<' || (quoted[start] && HTML_TAGS.has(name.toLowerCase()))) {
+    const end = start + match[0].length;
+    // `<<`: a heredoc. A word straight after `>`: redirections, `sort <in>out` (a placeholder is
+    // followed by a space, punctuation or the end: `<file>.html`, `<user>@<host>`).
+    if (name.length > MAX_NAME || line[start - 1] === '<' || /\w/.test(line[end] ?? '') || (quoted[start] && HTML_TAGS.has(name.toLowerCase()))) {
       continue;
     }
-    slots.push({ start, end: start + match[0].length });
+    slots.push({ start, end });
   }
   return slots;
 };

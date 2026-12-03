@@ -605,6 +605,9 @@ export class Shelly {
           // The shell did not take it: the line is as it was, and the session cannot follow it.
           this.host.write(BELL);
           session.end();
+          if (this.placeholders === session) {
+            this.placeholders = undefined;
+          }
         }
         const pending = this.placeholderPending;
         this.placeholderPending = '';

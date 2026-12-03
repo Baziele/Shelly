@@ -21,6 +21,8 @@ describe('findPlaceholders', () => {
 
   it('leaves redirections, heredocs, process substitution and markup in quotes alone', () => {
     assert.deepEqual(names('sort < in.txt > out.txt'), []);
+    assert.deepEqual(names('sort <in>out'), [], 'redirections written without spaces');
+    assert.deepEqual(names('scp <user>@<host>:<remote-path> .'), ['<user>', '<host>', '<remote-path>']);
     assert.deepEqual(names('cat <<EOF'), []);
     assert.deepEqual(names('diff <(ls a) <(ls b)'), []);
     assert.deepEqual(names('make 2>&1 | tee log'), []);
