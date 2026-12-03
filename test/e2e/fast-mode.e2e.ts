@@ -26,6 +26,19 @@ const canCapture = (shell: string): boolean =>
 
 const promptRow = (lines: string[]): string => lines[lastPromptRow(lines)]?.trimEnd() ?? '';
 
+/** Wait for the cursor to be in column `col` (1-based). */
+const cursorAt = async (driver: ScenarioDriver, col: number): Promise<void> => {
+  const deadline = Date.now() + 5000;
+  let at = await driver.cursor();
+  while (at.col !== col) {
+    if (Date.now() > deadline) {
+      throw new Error(`the cursor is in column ${at.col}, not ${col}:\n${(await driver.lines()).join('\n')}`);
+    }
+    await sleep(20);
+    at = await driver.cursor();
+  }
+};
+
 const openFast = async (driver: ScenarioDriver): Promise<void> => {
   await driver.type('__');
   await driver.waitForText('__ Describe a command', { timeoutMs: 10_000 });
@@ -96,6 +109,30 @@ for (const shell of E2E_SHELLS) {
       await driver.type(' x__');
       await driver.waitFor((rows) => promptRow(rows) === `$ echo pid=${pid} turn=2__ x__`, 'more underscores on the line');
       assert.ok(!(await driver.lines()).some((row) => row.includes('rewriting:')), 'the input did not open');
+    });
+
+    it('puts the cursor on a placeholder; typing replaces it, Enter goes to the next, then runs', { skip: !canCapture(shell) && 'this bash cannot set the cursor in its line' }, async () => {
+      stack = await startStack({ shell, cols: 100, rows: 24 });
+      const driver = stack.driver;
+      await openFast(driver);
+      await driver.type('reply: echo <src> <dest>.txt\r');
+      await driver.waitFor((rows) => promptRow(rows) === '$ echo <src> <dest>.txt', 'the command with placeholders', { timeoutMs: REPLY_MS });
+      await cursorAt(driver, '$ echo <src>'.length + 1);
+
+      await driver.type('a');
+      await driver.waitFor((rows) => promptRow(rows) === '$ echo a <dest>.txt', 'the placeholder replaced');
+      await driver.type('bc\r');
+      await driver.waitFor((rows) => promptRow(rows) === '$ echo abc <dest>.txt', 'the line as typed');
+      await cursorAt(driver, '$ echo abc <dest>'.length + 1);
+      assert.ok(!(await driver.lines()).some((row) => row.startsWith('abc')), 'nothing ran');
+
+      // Enter on the last placeholder, unfilled: held.
+      await driver.type('\r');
+      await sleep(500);
+      assert.ok(!(await driver.lines()).some((row) => row.startsWith('abc')), 'still nothing ran');
+
+      await driver.type('\u007fout\r');
+      await driver.waitFor((rows) => rows.some((row) => row === 'abc out.txt'), 'the command to run, filled in');
     });
 
     it('never sends a request stopped while it was getting ready, and the next one works', async () => {

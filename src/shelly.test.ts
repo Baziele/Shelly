@@ -489,6 +489,79 @@ describe('keys typed while Shelly sets the shell\'s line', () => {
     assert.ok(!sent(t).includes('rm -rf x'), JSON.stringify(t.toShell));
   });
 
+  describe('a placed command with placeholders', () => {
+    const placed: ReleaseOptions = { cursor: 'prompt', line: { type: 'set', text: 'echo <a> <b>' } };
+    /** Placed and back at the shell, with every later restore of the line waiting on `finish`. */
+    const placedWithPlaceholders = async (outcome: 'resolve' | 'reject' = 'resolve') => {
+      const t = atZshPrompt();
+      const restores: { buffer: string; cursor: number }[] = [];
+      let finish: () => void = () => undefined;
+      t.internals.lineEditor.restore = (line) => {
+        restores.push(line);
+        if (restores.length === 1) {
+          return Promise.resolve();
+        }
+        return new Promise<void>((resolve, reject) => {
+          finish = () => (outcome === 'resolve' ? resolve() : reject(new Error('no answer')));
+        });
+      };
+      const claim = take(t.internals);
+      t.internals.release(placed, claim);
+      await until(() => t.internals.mode === 'shell', 'the shell back');
+      assert.deepEqual(restores[0], { buffer: 'echo <a> <b>', cursor: 'echo <a>'.length }, 'the cursor at the end of <a>');
+      return { t, restores, finish: () => finish() };
+    };
+
+    it('holds keys typed while it sets the line, then follows them in order, an Enter included', async () => {
+      const { t, restores, finish } = await placedWithPlaceholders();
+      t.type('x');
+      await until(() => restores.length === 2, 'the placeholder replaced');
+      assert.deepEqual(restores[1], { buffer: 'echo x <b>', cursor: 6 });
+      t.type('yz\r');
+      await sleep(10);
+      assert.ok(!sent(t).includes('y'), 'nothing under the set');
+      finish();
+      await until(() => restores.length === 3, 'Enter going on to <b>');
+      assert.ok(sent(t).endsWith('yz'), JSON.stringify(t.toShell));
+      assert.ok(!sent(t).includes('\r'), 'the Enter did not run it');
+      assert.deepEqual(restores[2], { buffer: 'echo xyz <b>', cursor: 'echo xyz <b>'.length });
+      await t.stop();
+    });
+
+    it('rings the bell when the shell will not take the line, and the keys go on as typed', async () => {
+      const { t, restores, finish } = await placedWithPlaceholders('reject');
+      t.type('x');
+      await until(() => restores.length === 2, 'the placeholder being replaced');
+      finish();
+      await until(() => t.written().includes(BELL), 'the bell');
+      t.type('q\r');
+      await until(() => sent(t).endsWith('q\r'), 'the keys as typed');
+      assert.equal(restores.length, 2, 'no more sets');
+      await t.stop();
+    });
+
+    it('stops following the line when a command runs while it sets the line, and the keys go on as typed', async () => {
+      const { t, restores, finish } = await placedWithPlaceholders();
+      t.type('x');
+      await until(() => restores.length === 2, 'the placeholder being replaced');
+      t.type('y\r');
+      t.shellOutput(t.marker('exec', 'echo'));
+      finish();
+      await until(() => sent(t).endsWith('y\r'), `the keys as typed: ${JSON.stringify(t.toShell)}`);
+      assert.equal(restores.length, 2, 'no set after it');
+      await t.stop();
+    });
+
+    it('stops following the line once a command runs', async () => {
+      const { t, restores } = await placedWithPlaceholders();
+      t.shellOutput(t.marker('exec', 'echo'));
+      t.type('q');
+      await until(() => sent(t).endsWith('q'), 'the key as typed');
+      assert.equal(restores.length, 1, 'no set');
+      await t.stop();
+    });
+  });
+
   it('a trigger right after a placed command whose capture fails: the trigger is text on the line', async () => {
     const t = atZshPrompt();
     t.internals.lineEditor.replace = () => Promise.resolve();
