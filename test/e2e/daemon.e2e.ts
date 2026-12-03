@@ -439,6 +439,18 @@ describe('daemon upgrades', () => {
     await waitFor(() => !isProcessAlive(old.pid), 'the old daemon to exit');
   });
 
+  it('replaces an idle daemon of the same version running other code, and keeps one running the same', async () => {
+    const home = newHome();
+    const old = await connect(newClient(home));
+    assert.match(old.codeId ?? '', /^[0-9a-f]{16}$/, 'the daemon says what code it runs');
+    assert.equal((await connect(newClient(home))).pid, old.pid, 'the same code: kept');
+
+    const edited = newClient(home, { codeId: 'other code' });
+    const hello = await connect(edited);
+    assert.notEqual(hello.pid, old.pid);
+    await waitFor(() => !isProcessAlive(old.pid), 'the old daemon to exit');
+  });
+
   it('keeps using an older daemon that is running a turn', async () => {
     const home = newHome();
     const driver = newClient(home);

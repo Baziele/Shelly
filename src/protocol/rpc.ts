@@ -44,6 +44,13 @@ export const Hello = Rpc.make('hello', {
     protocolVersion: Schema.Number,
     daemonVersion: Schema.String,
     pid: Schema.Number,
+    /**
+     * A fingerprint of the code the daemon started with (src/code-id.ts): a
+     * client whose code on disk differs asks an idle daemon of the same
+     * version to make way. Added without a protocol version bump: optional,
+     * and a daemon without one counts as older code.
+     */
+    codeId: Schema.optionalKey(Schema.String),
   }),
   error: ProtocolMismatch,
 });
