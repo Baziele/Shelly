@@ -27,6 +27,7 @@ describe('findPlaceholders', () => {
     assert.deepEqual(names(`sed 's/<b>//g' page.html`), []);
     assert.deepEqual(names('echo "<div>" > <file>'), ['<file>']);
     assert.deepEqual(names('ls <\n>'), []);
+    assert.deepEqual(names('echo "a\\"<b>" <file>'), ['<file>'], 'an escaped quote does not end the string');
   });
 });
 

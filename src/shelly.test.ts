@@ -540,6 +540,18 @@ describe('keys typed while Shelly sets the shell\'s line', () => {
       await t.stop();
     });
 
+    it('stops following the line when a command runs while it sets the line, and the keys go on as typed', async () => {
+      const { t, restores, finish } = await placedWithPlaceholders();
+      t.type('x');
+      await until(() => restores.length === 2, 'the placeholder being replaced');
+      t.type('y\r');
+      t.shellOutput(t.marker('exec', 'echo'));
+      finish();
+      await until(() => sent(t).endsWith('y\r'), `the keys as typed: ${JSON.stringify(t.toShell)}`);
+      assert.equal(restores.length, 2, 'no set after it');
+      await t.stop();
+    });
+
     it('stops following the line once a command runs', async () => {
       const { t, restores } = await placedWithPlaceholders();
       t.shellOutput(t.marker('exec', 'echo'));

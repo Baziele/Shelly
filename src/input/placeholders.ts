@@ -52,8 +52,9 @@ const quotedAt = (line: string): boolean[] => {
   for (let index = 0; index < line.length; index++) {
     const character = line[index]!;
     quoted[index] = quote !== undefined;
-    if (quote === undefined && character === '\\') {
-      quoted[++index] = false;
+    if (character === '\\' && quote !== '\'') {
+      // Escapes the next character, outside quotes and inside double quotes alike.
+      quoted[++index] = quote !== undefined;
     } else if (quote === undefined && (character === '\'' || character === '"')) {
       quote = character;
     } else if (character === quote) {
@@ -81,6 +82,9 @@ export const findPlaceholders = (line: string): Slot[] => {
   return slots;
 };
 
+/** An escape sequence, matched where it starts (sticky: no copy of the rest per key). */
+const ESCAPE = /\u001b(?:\[[0-9;?]*[ -/]*[@-~]|O.|.)?/suy;
+
 /** Keys one at a time: a bracketed paste whole, an escape sequence whole, else one code point. */
 const keys = (data: string): string[] => {
   const result: string[] = [];
@@ -93,7 +97,8 @@ const keys = (data: string): string[] => {
       index = stop;
       continue;
     }
-    const escape = /^\u001b(?:\[[0-9;?]*[ -/]*[@-~]|O.|.)?/su.exec(data.slice(index));
+    ESCAPE.lastIndex = index;
+    const escape = ESCAPE.exec(data);
     const key = escape?.[0] ?? String.fromCodePoint(data.codePointAt(index)!);
     result.push(key);
     index += key.length;
