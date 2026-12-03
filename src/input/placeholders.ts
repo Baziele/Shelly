@@ -1,15 +1,16 @@
 /*
  * Placeholders in a command fast mode placed on the line: `open <file>.html`.
  * The cursor goes to the end of the first one; typing replaces it whole,
- * Backspace deletes it whole, and Enter goes on to the next one instead of
- * running a command that still holds one (in a shell, `<file>.html` reads as
- * redirections: it would create an empty `.html`).
+ * Backspace deletes it whole, and Tab or Enter goes on to the next one;
+ * Enter never runs a command that still holds one (in a shell, `<file>.html`
+ * reads as redirections: it would create an empty `.html`). Once every one is
+ * filled, Tab is the shell's completion again and Enter runs the command.
  *
  * The session follows the line exactly while only text, Backspace, Tab and
  * Enter are typed: Shelly set the line itself and sees every key since. Any
- * other key (an arrow, Ctrl+A, Esc, Ctrl+C, Tab once a placeholder is being
- * filled, which may complete it) ends the session, and that key and all after
- * it go to the shell as typed. Pure logic: Shelly carries out the steps.
+ * other key (an arrow, Ctrl+A, Esc, Ctrl+C) ends the session, and that key
+ * and all after it go to the shell as typed. Pure logic: Shelly carries out
+ * the steps.
  */
 
 /** A placeholder's place on the line, as string indices: `<` at `start`, `>` just before `end`. */
@@ -202,7 +203,9 @@ export class PlaceholderSession {
         } else {
           steps.push({ type: 'notice', text: `Fill in ${this.nameOf(this.active ?? this.slots[0]!)} first · an arrow key, then Enter, runs it as it is` });
         }
-      } else if (key === TAB && this.active) {
+      } else if (key === TAB && this.slots.length > 0) {
+        // Not completion while a placeholder is unfilled: the next one, as Enter does (the only one
+        // left, with the cursor already there: nothing to do).
         const next = this.next();
         if (next && next !== this.active) {
           steps.push(this.moveTo(next));
