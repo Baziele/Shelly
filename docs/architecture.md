@@ -192,6 +192,13 @@ An item moves to scrollback once it and everything before it are final, so
 nothing already in scrollback ever needs to change. A long streamed answer
 moves there a markdown block at a time while the rest still streams.
 
+Only committed rows end in a line feed. A repaint rewrites just the rows that
+changed and moves between live rows with cursor-down or IND (which scrolls
+exactly as a line feed does), so it writes no lines. Some terminals keep
+history as the last N lines they were sent and replay it when the view is
+shown again (T3 Code's built-in terminal keeps 5,000); repaints written as line feeds
+would push the user's history out within minutes of spinner ticks.
+
 The pieces, in `src/ui/` and `src/render/`: `AgentView` (a running turn),
 `renderHistory` (a past exchange, printed statically), `PromptView` with its
 `ListPicker` (the input, fast-mode progress, slash commands and pickers), and

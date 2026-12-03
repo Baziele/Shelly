@@ -175,6 +175,65 @@ describe('LiveRegion', () => {
     assert.deepEqual((await term.visible()).slice(0, 3), ['0123456789', 'abcdefghij', '']);
   });
 
+  it('writes a line feed for each committed row and none for a repaint', async () => {
+    // A terminal that keeps its history as the last N lines it was sent (T3 Code's replays its last
+    // 5,000) must not see a spinner as lines: the user's history would be gone in a minute or two.
+    const term = emulate(30, 6);
+    const region = new LiveRegion(term.screen, 'truecolor', { marginRows: 1 });
+    region.start({ row: 1, col: 1 });
+    let committed = 0;
+    for (let tick = 0; tick < 200; tick++) {
+      const commit = tick % 20 === 0 ? rows(`line ${tick}`) : [];
+      committed += commit.length;
+      const growing = Array.from({ length: 1 + (tick % 4) }, (_, index) => `body ${index}`);
+      region.update(commit, rows(`${'⠋⠙⠹⠸'[tick % 4]} running`, ...growing, `status ${tick}`));
+    }
+    region.finish();
+    assert.equal(term.written().split('\n').length - 1, committed);
+    const all = (await term.lines()).filter((line) => line !== '');
+    assert.deepEqual(all, Array.from({ length: 10 }, (_, index) => `line ${index * 20}`), 'committed rows, whole and in order');
+  });
+
+  it('repaints a changed top row without writing the unchanged rows below it again', async () => {
+    const term = emulate(30, 8);
+    const region = new LiveRegion(term.screen, 'truecolor');
+    region.start({ row: 1, col: 1 });
+    region.update([], rows('⠋ make build', 'output line', '⠋ Running · 1s'));
+    term.reset();
+    region.update([], rows('⠙ make build', 'output line', '⠙ Running · 1s'));
+    assert.ok(!term.written().includes('output line'), 'the unchanged row was written again');
+    assert.deepEqual((await term.visible()).slice(0, 4), ['⠙ make build', 'output line', '⠙ Running · 1s', '']);
+    assert.deepEqual(await term.cursor(), { row: 3, col: 1 }, 'parked on the last live row');
+  });
+
+  it('matches a plain rewrite through random commits, growth and shrinking at the bottom of the screen', async () => {
+    let seed = 7;
+    const random = (below: number) => {
+      seed = (seed * 1103515245 + 12345) % 2 ** 31;
+      return seed % below;
+    };
+    for (let round = 0; round < 20; round++) {
+      const term = emulate(24, 7);
+      term.screen.write('$ history\r\n'.repeat(10));
+      const region = new LiveRegion(term.screen, 'truecolor', { marginRows: 1 });
+      region.start(await term.cursor());
+      const expected = Array.from({ length: 10 }, () => '$ history');
+      let live: string[] = [];
+      for (let step = 0; step < 40; step++) {
+        const commit = random(3) === 0 ? Array.from({ length: 1 + random(3) }, () => `c${round}.${step}.${random(100)}`) : [];
+        expected.push(...commit);
+        // Each live row either keeps its text or takes new text; the region grows, shrinks or empties.
+        live = Array.from({ length: random(7) }, (_, index) => (live[index] !== undefined && random(2) === 0 ? live[index]! : `l${step}.${index}.${random(1000)}`));
+        region.update(rows(...commit), rows(...live));
+        const shown = live.slice(-region.maxLiveRows);
+        // Every row in order, with no blank row between them: committed rows, then the live ones.
+        const all = await term.lines();
+        const end = all.findLastIndex((line) => line !== '') + 1;
+        assert.deepEqual(all.slice(0, end), [...expected, ...shown], `round ${round}, step ${step}`);
+      }
+    }
+  });
+
   it('writes the rows after the parked one below it when the region grows', async () => {
     const term = emulate(20, 8);
     const region = new LiveRegion(term.screen, 'truecolor', { marginRows: 1 });
