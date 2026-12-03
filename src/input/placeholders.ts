@@ -75,9 +75,10 @@ export const findPlaceholders = (line: string): Slot[] => {
     const name = match[1]!;
     const start = match.index;
     const end = start + match[0].length;
-    // `<<`: a heredoc. A word straight after `>`: redirections, `sort <in>out` (a placeholder is
-    // followed by a space, punctuation or the end: `<file>.html`, `<user>@<host>`).
-    if (name.length > MAX_NAME || line[start - 1] === '<' || /\w/.test(line[end] ?? '') || (quoted[start] && HTML_TAGS.has(name.toLowerCase()))) {
+    // `<<`: a heredoc. Redirections written without spaces (`sort <in>out`) read as a placeholder
+    // too; they are rare in a generated command, `<name>_bak` and `<dir>2` are not, and Enter's
+    // notice says how to run such a line as it is.
+    if (name.length > MAX_NAME || line[start - 1] === '<' || (quoted[start] && HTML_TAGS.has(name.toLowerCase()))) {
       continue;
     }
     slots.push({ start, end });

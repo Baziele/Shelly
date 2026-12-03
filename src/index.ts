@@ -16,6 +16,8 @@
 const [command, ...rest] = process.argv.slice(2);
 
 if (command === 'daemon') {
+  // The code as the daemon starts, before it loads the rest: what it says it runs (see code-id.ts).
+  (await import('./code-id.js')).startupCodeStamp();
   const { main } = await import('./daemon/cli.js');
   // Exit explicitly: the daemon's runtime and sockets are done by now.
   process.exit(await main(rest));

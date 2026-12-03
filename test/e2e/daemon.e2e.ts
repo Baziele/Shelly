@@ -439,16 +439,22 @@ describe('daemon upgrades', () => {
     await waitFor(() => !isProcessAlive(old.pid), 'the old daemon to exit');
   });
 
-  it('replaces an idle daemon of the same version running other code, and keeps one running the same', async () => {
+  it('replaces an idle daemon of the same version running older code from the same folder, and only that', async () => {
     const home = newHome();
     const old = await connect(newClient(home));
-    assert.match(old.codeId ?? '', /^[0-9a-f]{16}$/, 'the daemon says what code it runs');
+    assert.ok(old.codeRoot && (old.codeTime ?? 0) > 0, 'the daemon says what code it runs');
+    const root = old.codeRoot!;
+    const time = old.codeTime!;
     assert.equal((await connect(newClient(home))).pid, old.pid, 'the same code: kept');
+    assert.equal((await connect(newClient(home, { codeStamp: { root: '/another/install', newest: time + 60_000 } }))).pid, old.pid, 'another install: kept');
+    assert.equal((await connect(newClient(home, { codeStamp: { root, newest: time - 60_000 } }))).pid, old.pid, 'older code in the client: kept');
 
-    const edited = newClient(home, { codeId: 'other code' });
-    const hello = await connect(edited);
-    assert.notEqual(hello.pid, old.pid);
+    const pulled = newClient(home, { codeStamp: { root, newest: time + 60_000 } });
+    const fresh = await connect(pulled);
+    assert.notEqual(fresh.pid, old.pid);
     await waitFor(() => !isProcessAlive(old.pid), 'the old daemon to exit');
+    // The new daemon stamped the code as it started: no client from this folder replaces it again.
+    assert.equal((await connect(newClient(home))).pid, fresh.pid);
   });
 
   it('keeps using an older daemon that is running a turn', async () => {

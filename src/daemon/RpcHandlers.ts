@@ -3,11 +3,8 @@ import * as Stream from 'effect/Stream';
 import { ProtocolMismatch } from '../protocol/errors.js';
 import { DaemonRpcs } from '../protocol/rpc.js';
 import { PROTOCOL_VERSION } from '../protocol/schema.js';
-import { codeId } from '../code-id.js';
+import { startupCodeStamp } from '../code-id.js';
 import { SHELLY_VERSION } from '../version.js';
-
-/** The code this daemon started with: taken when it loads, before anything on disk can change. */
-const DAEMON_CODE_ID = codeId();
 import { AgentDirectory } from './AgentDirectory.js';
 import { Lifecycle } from './Lifecycle.js';
 import { AgentRuntime, FastService } from './services.js';
@@ -50,7 +47,13 @@ export const layer = DaemonRpcs.toLayer(
       hello: (payload, options) =>
         payload.protocolVersion === PROTOCOL_VERSION
           ? bind(options, payload.clientId).pipe(
-            Effect.as({ protocolVersion: PROTOCOL_VERSION, daemonVersion: SHELLY_VERSION, pid: process.pid, codeId: DAEMON_CODE_ID }),
+            Effect.as({
+              protocolVersion: PROTOCOL_VERSION,
+              daemonVersion: SHELLY_VERSION,
+              pid: process.pid,
+              codeRoot: startupCodeStamp().root,
+              codeTime: startupCodeStamp().newest,
+            }),
           )
           : Effect.fail(new ProtocolMismatch({ daemonProtocol: PROTOCOL_VERSION, clientProtocol: payload.protocolVersion })),
 

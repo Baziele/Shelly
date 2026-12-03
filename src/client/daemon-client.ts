@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { codeId } from '../code-id.js';
+import { type CodeStamp, isOlderCode, startupCodeStamp } from '../code-id.js';
 import { checkFastEvent, checkThreadEvent } from '../protocol/guards.js';
 import { shellyPaths } from '../protocol/paths.js';
 import { probeSocket } from '../protocol/probe.js';
@@ -61,16 +61,17 @@ export interface DaemonClientOptions extends DaemonStartOptions {
   readonly clientId?: string | undefined;
   /** For tests: the Shelly version this client reports and compares with the daemon's (SHELLY_VERSION). */
   readonly version?: string | undefined;
-  /** For tests: the fingerprint of the client's code, compared with the daemon's (see code-id.ts). */
-  readonly codeId?: string | undefined;
+  /** For tests: the client's code stamp, compared with the daemon's (see code-id.ts). */
+  readonly codeStamp?: CodeStamp | undefined;
 }
 
 export interface HelloResult {
   readonly protocolVersion: number;
   readonly daemonVersion: string;
   readonly pid: number;
-  /** The fingerprint of the code the daemon started with; absent from a daemon older than it. */
-  readonly codeId?: string;
+  /** Where the daemon's code runs from, and when it last changed as it started; absent from a daemon older than them. */
+  readonly codeRoot?: string;
+  readonly codeTime?: number;
 }
 
 export interface DaemonStatusResult {
@@ -226,13 +227,15 @@ export class DaemonClient {
       // replacing each other's.
       return (await this.replaceDaemon(connection)) ?? connection;
     }
-    if (this.options.autoStart !== false && compareVersions(connection.hello.daemonVersion, this.version) === 0) {
-      // The same version, but maybe not the same code (a checkout pulled, or edited, while the daemon
-      // ran): the code on disk is what a new daemon would run, so an idle one that differs makes way.
-      const onDisk = this.options.codeId ?? codeId();
-      if (onDisk !== '' && connection.hello.codeId !== onDisk) {
-        return (await this.replaceDaemon(connection)) ?? connection;
-      }
+    if (
+      this.options.autoStart !== false
+      && compareVersions(connection.hello.daemonVersion, this.version) === 0
+      && isOlderCode(connection.hello, this.options.codeStamp ?? startupCodeStamp())
+    ) {
+      // The same version, but older code from this same folder (a checkout pulled or edited while the
+      // daemon ran): an idle one makes way. Only ever older, and only this folder's: two installs
+      // never replace each other's, and a new daemon (stamped at its start) is never older.
+      return (await this.replaceDaemon(connection)) ?? connection;
     }
     return connection;
   }
