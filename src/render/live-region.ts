@@ -26,8 +26,10 @@ export interface LiveRegionOptions {
  * The live region owns every row from its first to the bottom of the screen.
  * Between updates the (hidden) cursor is parked in column 1 of its last row,
  * and every move is relative to it: up by at most the rows the region
- * printed above it, then down only by writing rows. No absolute position is
- * ever used and no answer from the terminal is waited for.
+ * printed above it, then down row by row, never past the parked row except
+ * by a move that scrolls as a line feed does. No absolute position is ever
+ * used and no answer from the terminal is waited for. Only committed rows
+ * end in a line feed: a repaint writes no lines (see update()).
  *
  * Why that never reaches committed text: a terminal that is resized
  * rewraps rows (most do) or leaves them as they are; either way the rows
@@ -95,8 +97,8 @@ export class LiveRegion {
     const shown = live.length > this.maxLiveRows ? live.slice(live.length - this.maxLiveRows) : live;
     const encoded = shown.map((row) => encodeRow(row, this.colorDepth));
 
-    // The first live row to write: the top when committing, else the first that changed. Every row
-    // from there down is written again, so the cursor only ever moves down by writing.
+    // The first live row to visit: the top when committing, else the first that changed. The cursor
+    // goes up to it, then only ever down.
     let first = 0;
     if (commit.length === 0 && !this.redrawAll) {
       while (first < encoded.length && first < this.painted.length && encoded[first] === this.painted[first]) {
@@ -114,25 +116,62 @@ export class LiveRegion {
     if (up > 0) {
       output += ansi.cursorUp(up);
     }
-    // Everything from here down is the live region's: clear it, then write.
-    output += '\r' + ansi.resetStyle + ansi.eraseDown;
-    for (const row of commit) {
-      output += encodeRow(row, this.colorDepth) + ansi.resetStyle + '\r\n';
-    }
     // Live rows are written without autowrap: one written for a wider terminal than it lands in (the
     // terminal was resized while it was on its way) is cut at the edge instead of wrapping, so each
     // live row is one terminal row, as the next update counts it. It is drawn again at the new width
     // moments later. Committed rows keep autowrap: they are never cut.
-    output += ansi.autowrapOff;
-    encoded.slice(first).forEach((content, index, written) => {
-      output += content + ansi.resetStyle + (index < written.length - 1 ? '\r\n' : '');
-    });
+    //
+    // Only committed rows end in a line feed. Live rows are reached with IND (where a row may need to
+    // scroll into being) or a plain move down (to a row the region already has), so repainting writes
+    // no lines: a terminal that keeps its history as the last N lines it was sent (T3 Code's does)
+    // would otherwise lose the user's history to a spinner after a minute or two.
+    if (commit.length === 0 && !this.redrawAll) {
+      output += this.repaint(encoded, first);
+    } else {
+      // Everything from here down is the live region's: clear it, then write.
+      output += '\r' + ansi.resetStyle + ansi.eraseDown;
+      for (const row of commit) {
+        output += encodeRow(row, this.colorDepth) + ansi.resetStyle + '\r\n';
+      }
+      output += ansi.autowrapOff;
+      encoded.slice(first).forEach((content, index, written) => {
+        output += content + ansi.resetStyle + (index < written.length - 1 ? '\r' + ansi.index : '');
+      });
+    }
     // Parked in column 1 of the last live row (or on the fresh line after the committed rows).
     output += '\r' + ansi.autowrapOn + ansi.endSynchronizedUpdate;
     this.screen.write(output);
     this.painted = encoded;
     this.rowsAbove = Math.max(0, encoded.length - 1);
     this.redrawAll = false;
+  }
+
+  /**
+   * The live rows from `first` down, with the cursor on row `first`, when
+   * nothing is committed: only rows that changed are written. The rows down
+   * to the parked one are on screen, so the cursor steps over an unchanged
+   * one with a move down that cannot scroll; a row past them is reached
+   * with IND, which scrolls as a line feed would. Rows the region no longer
+   * uses (all of them on screen) are cleared at the end. Ends in the last
+   * row, or on row `first` when nothing is live.
+   */
+  private repaint(encoded: readonly string[], first: number): string {
+    let output = '\r' + ansi.resetStyle + ansi.autowrapOff;
+    for (let index = first; index < encoded.length; index++) {
+      if (index > first) {
+        output += '\r' + (index <= this.rowsAbove ? ansi.cursorDown : ansi.index);
+      }
+      if (index < this.painted.length && encoded[index] === this.painted[index]) {
+        continue;
+      }
+      output += ansi.eraseLine + encoded[index] + ansi.resetStyle;
+    }
+    if (encoded.length === 0) {
+      output += '\r' + ansi.eraseDown;
+    } else if (encoded.length < this.painted.length) {
+      output += ansi.cursorDown + '\r' + ansi.eraseDown + ansi.cursorUp(1);
+    }
+    return output;
   }
 
   /**

@@ -12,6 +12,16 @@ export const ansi = {
   autowrapOn: `${CSI}?7h`,
   /** Up `rows` rows, staying in the column; stops at the top row. */
   cursorUp: (rows: number): string => `${CSI}${rows}A`,
+  /** Down one row, staying in the column; stops at the bottom row (never scrolls). */
+  cursorDown: `${CSI}B`,
+  /**
+   * IND: down one row, scrolling at the bottom, exactly as a line feed moves
+   * (a line feed is IND in every VT100-style terminal). For rows that are
+   * redrawn, not new lines of output: terminals and recorders that keep
+   * history by line feeds (T3 Code's terminal replays its last 5,000) do
+   * not count a repaint as lines of history.
+   */
+  index: '\u001bD',
   /** Right `cols` columns, staying on the row; stops at the right edge. */
   cursorForward: (cols: number): string => `${CSI}${cols}C`,
   hideCursor: `${CSI}?25l`,
