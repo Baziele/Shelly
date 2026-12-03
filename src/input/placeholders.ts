@@ -38,6 +38,7 @@ const HTML_TAGS = new Set([
   'textarea', 'svg', 'path', 'xml',
 ]);
 
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 const PASTE_START = '\u001b[200~';
 const PASTE_END = '\u001b[201~';
 const ENTER = '\r';
@@ -175,9 +176,15 @@ export class PlaceholderSession {
         const at = this.active ?? this.slots.find((slot) => slot.end === this.cursor);
         if (at) {
           steps.push(this.replace(at, ''));
-        } else if (this.cursor > 0) {
+        } else if (this.cursor > 0 && this.lastCharacterIsSimple()) {
           this.deleteBefore();
           forward(key);
+        } else if (this.cursor > 0) {
+          // Shells differ in what one Backspace removes from a character of several code points
+          // (an emoji sequence, a combining accent): the session can no longer be sure of the line.
+          this.done = true;
+          forward(all.slice(index).join(''));
+          break;
         }
       } else if (key === ENTER && this.slots.length > 0) {
         const next = this.next();
@@ -238,6 +245,13 @@ export class PlaceholderSession {
     this.line = this.line.slice(0, this.cursor) + text + this.line.slice(this.cursor);
     this.shiftAfter(this.cursor, text.length);
     this.cursor += text.length;
+  }
+
+  /** The character before the cursor is one code point, as one Backspace removes it in every shell. */
+  private lastCharacterIsSimple(): boolean {
+    const before = this.line.slice(0, this.cursor);
+    const last = Array.from(graphemes.segment(before)).at(-1)?.segment ?? '';
+    return Array.from(last).length === 1;
   }
 
   private deleteBefore(): void {

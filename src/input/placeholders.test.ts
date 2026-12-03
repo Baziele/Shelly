@@ -98,6 +98,13 @@ describe('PlaceholderSession', () => {
     assert.equal(lastSet(subject.input('z'))?.line, 'cp a z');
   });
 
+  it('ends on Backspace after a character of several code points, which shells delete differently', () => {
+    const subject = session('echo <word> <name>');
+    subject.input('cafe\u0301');
+    assert.deepEqual(subject.input('\u007f\r'), [{ type: 'forward', data: '\u007f\r' }]);
+    assert.equal(subject.ended, true);
+  });
+
   it('keeps wide characters whole', () => {
     const subject = session('echo <word> <name>');
     subject.input('日本');

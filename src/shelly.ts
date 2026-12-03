@@ -524,8 +524,9 @@ export class Shelly {
       return;
     }
     clearTimeout(this.triggerHoldTimer);
-    this.sendKeys(this.detector.release());
+    // The line is about to be taken: placeholders end first, so nothing of theirs lands in the capture.
     this.endPlaceholders();
+    this.writeToShell(this.detector.release());
     void this.startRewrite(data.slice(hotkey.end));
   }
 
@@ -546,7 +547,6 @@ export class Shelly {
     return found && this.lineEditor.isAtPrompt ? found : undefined;
   }
 
-  /** Keystrokes typed for the shell (not ones Shelly sends itself). */
   /**
    * Keys for the shell's line, through the placeholder session while there
    * is one: it may set the line instead (a placeholder replaced, the cursor
@@ -593,7 +593,7 @@ export class Shelly {
       }
       this.placeholderSetting = true;
       const rest = steps.slice(index + 1);
-      void editor.restore({ buffer: step.line, cursor: step.cursor }).then(
+      const done = editor.restore({ buffer: step.line, cursor: step.cursor }).then(
         () => true,
         () => false,
       ).then((set) => {
@@ -619,6 +619,11 @@ export class Shelly {
         }
         this.sendKeys(pending);
       });
+      // Keys typed meanwhile wait for the line, then take the whole way in order (a trigger, the
+      // rewrite hotkey). Keys already past the detector wait in placeholderPending instead.
+      if (this.heldInput === undefined) {
+        void this.holdInput('', done, {});
+      }
       return;
     }
     if (session.ended && this.placeholders === session) {
@@ -632,6 +637,7 @@ export class Shelly {
     this.placeholders = undefined;
   }
 
+  /** Keystrokes typed for the shell (not ones Shelly sends itself). */
   private writeToShell(data: string): void {
     const filtered = this.lineEditor ? this.lineEditor.filterInput(data) : data;
     if (filtered) {
