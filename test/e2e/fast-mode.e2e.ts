@@ -111,7 +111,7 @@ for (const shell of E2E_SHELLS) {
       assert.ok(!(await driver.lines()).some((row) => row.includes('rewriting:')), 'the input did not open');
     });
 
-    it('puts the cursor on a placeholder; typing replaces it, Enter goes to the next, then runs', { skip: !canCapture(shell) && 'this bash cannot set the cursor in its line' }, async () => {
+    it('puts the cursor on a placeholder; typing replaces it, Tab goes to the next, Enter waits for it, then runs', { skip: !canCapture(shell) && 'this bash cannot set the cursor in its line' }, async () => {
       stack = await startStack({ shell, cols: 100, rows: 24 });
       const driver = stack.driver;
       await openFast(driver);
@@ -121,7 +121,8 @@ for (const shell of E2E_SHELLS) {
 
       await driver.type('a');
       await driver.waitFor((rows) => promptRow(rows) === '$ echo a <dest>.txt', 'the placeholder replaced');
-      await driver.type('bc\r');
+      // Tab goes on to the next placeholder, also once typing in one (not completion).
+      await driver.type('bc\t');
       await driver.waitFor((rows) => promptRow(rows) === '$ echo abc <dest>.txt', 'the line as typed');
       await cursorAt(driver, '$ echo abc <dest>'.length + 1);
       assert.ok(!(await driver.lines()).some((row) => row.startsWith('abc')), 'nothing ran');

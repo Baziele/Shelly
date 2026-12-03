@@ -77,13 +77,28 @@ describe('PlaceholderSession', () => {
     assert.equal(subject.ended, false);
   });
 
-  it('skips to the next untouched placeholder with Tab, and leaves Tab to completion once typing', () => {
+  it('goes to the next placeholder with Tab, as with Enter, also once typing in one; completion once all are filled', () => {
     const subject = session('cp <src> <dest>');
     assert.equal(lastSet(subject.input('\t'))?.cursor, 'cp <src> <dest>'.length);
     assert.equal(lastSet(subject.input('\t'))?.cursor, 'cp <src>'.length, 'wraps around');
     subject.input('a.t');
-    assert.deepEqual(subject.input('\t'), [{ type: 'forward', data: '\t' }]);
-    assert.equal(subject.ended, true);
+    assert.equal(lastSet(subject.input('\t'))?.cursor, 'cp a.t <dest>'.length, 'typing in <src>: Tab still goes on to <dest>');
+    assert.equal(subject.ended, false);
+    subject.input('b');
+    assert.equal(subject.ended, true, 'all filled');
+    assert.deepEqual(subject.input('\t'), [{ type: 'forward', data: '\t' }], 'Tab completes again');
+  });
+
+  it('follows the reported case: type into the first, Tab, then Enter, and nothing runs', () => {
+    const subject = session('scp <user>@<host>:<remote-path> <local-path>');
+    subject.input('b');
+    subject.input('aziele');
+    assert.equal(shown(subject), 'scp baziele|@<host>:<remote-path> <local-path>');
+    subject.input('\t');
+    assert.equal(shown(subject), 'scp baziele@<host>|:<remote-path> <local-path>');
+    const steps = subject.input('\r');
+    assert.ok(steps.every((step) => step.type !== 'forward'), 'the Enter did not reach the shell');
+    assert.equal(shown(subject), 'scp baziele@<host>:<remote-path>| <local-path>');
   });
 
   it('ends on any other key, which goes to the shell with everything after it', () => {
