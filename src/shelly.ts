@@ -556,6 +556,19 @@ export class Shelly {
       } else if (action.type === 'ask') {
         void this.askLine(action.pending);
         return;
+      } else if (action.onPlacedLine) {
+        if (this.lineEditor?.canCapture && this.lineEditor.isAtPrompt) {
+          // Asking again about the command Shelly just placed: take it, as the rewrite hotkey does.
+          void this.startRewrite(action.remainder, action.trigger);
+        } else {
+          // The line cannot be taken now: the trigger is text on it, and the keys after it go on as typed.
+          this.detector.markLineUnknown();
+          this.writeToShell(action.trigger);
+          if (action.remainder) {
+            this.routeToShell(this.detector.push(action.remainder));
+          }
+        }
+        return;
       } else {
         void this.openOverlay(action.trigger, action.remainder);
         return;
@@ -792,8 +805,12 @@ export class Shelly {
     flows.opened(open);
   }
 
-  /** The rewrite hotkey, at the prompt: take the line the user was typing. */
-  private async startRewrite(remainder: string): Promise<void> {
+  /**
+   * The rewrite hotkey, at the prompt: take the line the user was typing.
+   * Also a trigger typed right after a command Shelly placed (`trigger`):
+   * that line is taken the same way, and the input opens in its mode.
+   */
+  private async startRewrite(remainder: string, trigger?: string): Promise<void> {
     const editor = this.lineEditor!;
     this.mode = 'capturing';
     this.queuedInput = remainder;
@@ -816,7 +833,7 @@ export class Shelly {
       return;
     }
     if (result?.status === 'captured') {
-      this.onRewriteHotkey(result.line);
+      this.onRewriteHotkey(result.line, trigger ?? '__');
       return;
     }
     // The shell still has the line (or, answering late, has it put back),
@@ -834,7 +851,8 @@ export class Shelly {
     // the shell's again, as typed.
     const cut = this.typedBeforeNotice ?? typed.length;
     this.typedBeforeNotice = undefined;
-    this.replayTyped(typed.slice(0, cut));
+    // A trigger typed after a placed command goes to the line as the text it was.
+    this.replayTyped(typed.slice(0, cut), trigger ?? '');
     if (typed.length > cut) {
       this.handleInput(typed.slice(cut));
     }
@@ -967,8 +985,8 @@ export class Shelly {
    * input to rewrite it; the line comes back as it was unless a command
    * takes its place.
    */
-  private onRewriteHotkey(captured: CapturedLine): void {
-    void this.openOverlay('__', this.queuedInput, { captured });
+  private onRewriteHotkey(captured: CapturedLine, trigger: string): void {
+    void this.openOverlay(trigger, this.queuedInput, { captured });
   }
 
   /** Put back the line a rewrite took, if it took one; rejects if the shell would not take it. */
@@ -1109,6 +1127,9 @@ export class Shelly {
         // Set exactly, cursor at the end; a multi-line command is beyond what the detector follows.
         if (line.text.includes('\n')) {
           this.detector.markLineUnknown();
+        } else if (this.lineEditor?.canCapture) {
+          // `__` or `::` typed next asks again about this command (see markLinePlaced).
+          this.detector.markLinePlaced([...line.text].length);
         } else {
           this.detector.markLineTyped([...line.text].length);
         }
