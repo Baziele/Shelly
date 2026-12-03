@@ -534,6 +534,7 @@ describe('keys typed while Shelly sets the shell\'s line', () => {
       await until(() => restores.length === 2, 'the placeholder being replaced');
       finish();
       await until(() => t.written().includes(BELL), 'the bell');
+      assert.equal((t.internals as unknown as { placeholders: unknown }).placeholders, undefined, 'the session is gone at once');
       t.type('q\r');
       await until(() => sent(t).endsWith('q\r'), 'the keys as typed');
       assert.equal(restores.length, 2, 'no more sets');

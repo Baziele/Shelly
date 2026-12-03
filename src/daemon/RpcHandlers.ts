@@ -3,6 +3,7 @@ import * as Stream from 'effect/Stream';
 import { ProtocolMismatch } from '../protocol/errors.js';
 import { DaemonRpcs } from '../protocol/rpc.js';
 import { PROTOCOL_VERSION } from '../protocol/schema.js';
+import { startupCodeStamp } from '../code-id.js';
 import { SHELLY_VERSION } from '../version.js';
 import { AgentDirectory } from './AgentDirectory.js';
 import { Lifecycle } from './Lifecycle.js';
@@ -46,7 +47,13 @@ export const layer = DaemonRpcs.toLayer(
       hello: (payload, options) =>
         payload.protocolVersion === PROTOCOL_VERSION
           ? bind(options, payload.clientId).pipe(
-            Effect.as({ protocolVersion: PROTOCOL_VERSION, daemonVersion: SHELLY_VERSION, pid: process.pid }),
+            Effect.as({
+              protocolVersion: PROTOCOL_VERSION,
+              daemonVersion: SHELLY_VERSION,
+              pid: process.pid,
+              codeRoot: startupCodeStamp().root,
+              codeTime: startupCodeStamp().newest,
+            }),
           )
           : Effect.fail(new ProtocolMismatch({ daemonProtocol: PROTOCOL_VERSION, clientProtocol: payload.protocolVersion })),
 

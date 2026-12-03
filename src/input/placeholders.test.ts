@@ -21,6 +21,10 @@ describe('findPlaceholders', () => {
 
   it('leaves redirections, heredocs, process substitution and markup in quotes alone', () => {
     assert.deepEqual(names('sort < in.txt > out.txt'), []);
+    assert.deepEqual(names('cp <name> <name>_bak && ls <dir>2'), ['<name>', '<name>', '<dir>']);
+    // The trade-off: a redirection written without spaces reads as a placeholder (Enter's notice says how to run it).
+    assert.deepEqual(names('sort <in>out'), ['<in>']);
+    assert.deepEqual(names('scp <user>@<host>:<remote-path> .'), ['<user>', '<host>', '<remote-path>']);
     assert.deepEqual(names('cat <<EOF'), []);
     assert.deepEqual(names('diff <(ls a) <(ls b)'), []);
     assert.deepEqual(names('make 2>&1 | tee log'), []);
