@@ -6,6 +6,7 @@ import type { DaemonLink } from './client/daemon-link.js';
 import { BUILTIN_COMMANDS, CommandRegistry } from './commands/slash-commands.js';
 import { CommandLog } from './context/command-log.js';
 import { describeEnvironment, type EnvironmentInfo } from './context/environment.js';
+import { findPlaceholders, PlaceholderSession, type PlaceholderStep } from './input/placeholders.js';
 import { TriggerDetector, type TriggerAction } from './input/trigger-detector.js';
 import { configPathForDisplay, shellyHome } from './protocol/paths.js';
 import { detectColorDepth, type ColorDepth } from './render/sgr.js';
@@ -282,6 +283,11 @@ export class Shelly {
    * the rewrite hotkey). Undefined when nothing is held.
    */
   private heldInput: string | undefined;
+  /** Placeholders in the command fast mode just placed, while Shelly follows the line (see placeholders.ts). */
+  private placeholders: PlaceholderSession | undefined;
+  /** The placeholder session is setting the line: keys typed meanwhile wait here, in order. */
+  private placeholderSetting = false;
+  private placeholderPending = '';
   private resizeTimer: NodeJS.Timeout | undefined;
   private markerHoldTimer: NodeJS.Timeout | undefined;
   private watchdog: NodeJS.Timeout | undefined;
@@ -518,7 +524,8 @@ export class Shelly {
       return;
     }
     clearTimeout(this.triggerHoldTimer);
-    this.writeToShell(this.detector.release());
+    this.sendKeys(this.detector.release());
+    this.endPlaceholders();
     void this.startRewrite(data.slice(hotkey.end));
   }
 
@@ -540,6 +547,91 @@ export class Shelly {
   }
 
   /** Keystrokes typed for the shell (not ones Shelly sends itself). */
+  /**
+   * Keys for the shell's line, through the placeholder session while there
+   * is one: it may set the line instead (a placeholder replaced, the cursor
+   * on the next one) or hold an Enter. Keys typed while it sets the line wait.
+   */
+  private sendKeys(data: string): void {
+    if (!data) {
+      return;
+    }
+    if (this.placeholderSetting) {
+      this.placeholderPending += data;
+      return;
+    }
+    const session = this.placeholders;
+    if (!session) {
+      this.writeToShell(data);
+      return;
+    }
+    this.runPlaceholderSteps(session, session.input(data));
+  }
+
+  private runPlaceholderSteps(session: PlaceholderSession, steps: readonly PlaceholderStep[]): void {
+    for (let index = 0; index < steps.length; index++) {
+      const step = steps[index]!;
+      if (step.type === 'forward') {
+        this.writeToShell(step.data);
+        continue;
+      }
+      // The line holds a command, whatever the detector made of the keys (an Enter that was held, say).
+      this.detector.markLineUnknown();
+      if (step.type === 'notice') {
+        const editor = this.lineEditor;
+        void (editor?.canNotify ? editor.notify(step.text) : Promise.reject(new Error('no notices'))).catch(() => {
+          if (!this.disposed) {
+            this.host.write(BELL);
+          }
+        });
+        continue;
+      }
+      const editor = this.lineEditor;
+      if (!editor) {
+        this.endPlaceholders();
+        continue;
+      }
+      this.placeholderSetting = true;
+      const rest = steps.slice(index + 1);
+      void editor.restore({ buffer: step.line, cursor: step.cursor }).then(
+        () => true,
+        () => false,
+      ).then((set) => {
+        this.placeholderSetting = false;
+        if (this.disposed) {
+          return;
+        }
+        if (!set) {
+          // The shell did not take it: the line is as it was, and the session cannot follow it.
+          this.host.write(BELL);
+          session.end();
+        }
+        const pending = this.placeholderPending;
+        this.placeholderPending = '';
+        if (set && this.placeholders === session) {
+          this.runPlaceholderSteps(session, rest);
+        } else {
+          for (const step of rest) {
+            if (step.type === 'forward') {
+              this.writeToShell(step.data);
+            }
+          }
+        }
+        this.sendKeys(pending);
+      });
+      return;
+    }
+    if (session.ended && this.placeholders === session) {
+      this.placeholders = undefined;
+    }
+  }
+
+  /** Stop following placeholders: the line is the shell's alone. Keys waiting on a set still follow it. */
+  private endPlaceholders(): void {
+    this.placeholders?.end();
+    this.placeholders = undefined;
+  }
+
   private writeToShell(data: string): void {
     const filtered = this.lineEditor ? this.lineEditor.filterInput(data) : data;
     if (filtered) {
@@ -552,11 +644,12 @@ export class Shelly {
 
     for (const action of actions) {
       if (action.type === 'forward') {
-        this.writeToShell(action.data);
+        this.sendKeys(action.data);
       } else if (action.type === 'ask') {
         void this.askLine(action.pending);
         return;
       } else if (action.onPlacedLine) {
+        this.endPlaceholders();
         if (this.lineEditor?.canCapture && this.lineEditor.isAtPrompt) {
           // Asking again about the command Shelly just placed: take it, as the rewrite hotkey does.
           void this.startRewrite(action.remainder, action.trigger);
@@ -584,7 +677,7 @@ export class Shelly {
         // event loop busy past the timer: read input first, then decide.
         setImmediate(() => {
           if (hold === this.holds && this.detector.isHolding) {
-            this.writeToShell(this.detector.release());
+            this.sendKeys(this.detector.release());
           }
         });
       }, TRIGGER_HOLD_MS);
@@ -663,6 +756,10 @@ export class Shelly {
       if (segment.type === 'event') {
         this.commands.handle(segment.event);
         this.lineEditor?.handleEvent(segment.event);
+        if (segment.event.type === 'cwd' || segment.event.type === 'exec') {
+          // A command ran, or a new prompt: the line placeholders were on is gone.
+          this.endPlaceholders();
+        }
         if (segment.event.type === 'cwd') {
           this.warmUp();
           this.printPendingNotice();
@@ -765,6 +862,7 @@ export class Shelly {
   private async openOverlay(trigger: string, remainder: string, rewrite?: OpenInput['rewrite']): Promise<void> {
     // The input shows where things stand (a turn that finished, say): the note is not needed.
     this.pendingNotes = [];
+    this.endPlaceholders();
     this.mode = 'opening';
     this.open = { trigger, mode: trigger === '__' ? 'fast' : 'agent', rewrite };
     this.queuedInput = remainder;
@@ -812,6 +910,7 @@ export class Shelly {
    */
   private async startRewrite(remainder: string, trigger?: string): Promise<void> {
     const editor = this.lineEditor!;
+    this.endPlaceholders();
     this.mode = 'capturing';
     this.queuedInput = remainder;
     this.typedBeforeNotice = undefined;
@@ -1133,7 +1232,17 @@ export class Shelly {
         } else {
           this.detector.markLineTyped([...line.text].length);
         }
-        lineSet = this.lineEditor?.replace(line.text).catch((error: unknown) => {
+        const slots = this.lineEditor?.canCapture ? findPlaceholders(line.text) : [];
+        const session = slots.length > 0 ? new PlaceholderSession(line.text, slots) : undefined;
+        this.endPlaceholders();
+        this.placeholders = session;
+        // With placeholders, the cursor goes to the end of the first: typing replaces it.
+        lineSet = (session
+          ? this.lineEditor!.restore({ buffer: line.text, cursor: session.initialCursor })
+          : this.lineEditor?.replace(line.text))?.catch((error: unknown) => {
+          if (this.placeholders === session) {
+            this.endPlaceholders();
+          }
           if (!this.disposed) {
             this.host.write(BELL);
           }
