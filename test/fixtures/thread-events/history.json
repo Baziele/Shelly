@@ -5,7 +5,7 @@
   "kind": "history",
   "title": "why does the dev server start on 3001",
   "updatedAgoMs": 7200000,
-  "description": "A past exchange printed statically: header rule, prompt, tool summaries, truncated answer.",
+  "description": "A past exchange printed statically: header rule, prompt, thoughts and steps (a folded bundle), truncated answer.",
   "prompt": "why does the dev server start on port 3001?",
   "steps": [
     {
