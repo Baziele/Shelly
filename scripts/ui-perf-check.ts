@@ -127,5 +127,26 @@ for (const [label, introducer] of [['C1 DCS', '\u0090'], ['C1 OSC', '\u009d'], [
   waiting.agent.destroy();
 }
 
+// Idle with a screenful of finished pieces kept live (they can be opened while the turn runs).
+{
+  const { term, agent } = await view(100, 40);
+  const tool = (id: string, status: string, title = `Read src/${id}.ts`) => event({ type: 'tool.updated', tool: { id, title, kind: status === 'in_progress' ? 'execute' : 'read', status, locations: [], content: [] } });
+  for (let round = 0; round < 6; round++) {
+    agent.apply(event({ type: 'message.chunk', messageId: `t${round}`, kind: 'thought', text: `**Step ${round}**\n\nLooking at the next file.` }));
+    agent.apply(tool(`a${round}`, 'completed'));
+    agent.apply(tool(`b${round}`, 'completed'));
+    agent.apply(event({ type: 'message.chunk', messageId: `m${round}`, kind: 'text', text: `Round ${round} done.` }));
+  }
+  agent.apply(tool('run', 'in_progress', 'sleep 60'));
+  for (let waited = 0; waited < 10_000 && !(await term.screen()).some((line) => line.includes('Running sleep')); waited += 20) {
+    await sleep(20);
+  }
+  await sleep(500);
+  const live = agent.liveRowCount;
+  const share = await cpuShare(1500);
+  check('idle spinner with a screenful of finished pieces live', share < 0.1, `${(share * 100).toFixed(1)}% of a core, ${live} live rows`);
+  agent.destroy();
+}
+
 console.log(failures ? `${failures} check(s) failed` : 'all checks passed');
 process.exit(failures ? 1 : 0);
