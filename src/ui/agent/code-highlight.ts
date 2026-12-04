@@ -188,6 +188,15 @@ const highlightCode = (code: string, language: string): Segment[] => {
   let tag: 'name' | 'attributes' | undefined;
   /** Braces open inside a JSX tag: `{…}` there is code again. */
   let braces = 0;
+  // For each token, the text of the next one that is not space: found once, back to front.
+  const nextText: string[] = new Array(tokens.length);
+  let following = '';
+  for (let at = tokens.length - 1; at >= 0; at--) {
+    nextText[at] = following;
+    if (tokens[at]![1] === undefined) {
+      following = tokens[at]![0];
+    }
+  }
   tokens.forEach((match, index) => {
     const [text, space, string, number, word, punctuation] = match;
     if (space !== undefined) {
@@ -195,14 +204,7 @@ const highlightCode = (code: string, language: string): Segment[] => {
       return;
     }
     // The next token that is not space.
-    const next = (): string => {
-      for (let ahead = index + 1; ahead < tokens.length; ahead++) {
-        if (tokens[ahead]![1] === undefined) {
-          return tokens[ahead]![0];
-        }
-      }
-      return '';
-    };
+    const next = (): string => nextText[index]!;
     if (string !== undefined) {
       segments.push(styled(text, !tag && next().startsWith(':') ? 'property' : 'string'));
     } else if (number !== undefined) {

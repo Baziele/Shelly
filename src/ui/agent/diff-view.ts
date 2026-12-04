@@ -125,8 +125,8 @@ const likeness = (before: string, after: string, spans: NonNullable<ReturnType<t
 const MIN_LIKENESS = 0.4;
 /** Removed × added lines compared at most, for one run of changes. */
 const MAX_PAIRINGS = 400;
-/** Lines longer than this (minified code, data) are never compared: they are cut on screen anyway. */
-const MAX_PAIRED_LINE = 1_000;
+/** Lines longer than this (minified code, data) are never compared: they are cut on screen long before. */
+const MAX_PAIRED_LINE = 400;
 
 /**
  * Removed lines paired with the added lines they were edited into, in order:
@@ -329,7 +329,9 @@ const drawCell = (cell: Cell | undefined, width: number, style: CellStyle): Line
     return padLine([], width, DIFF.filler);
   }
   const look = LOOKS[cell.side];
-  let code = highlightCodeLine(cell.code, style.language);
+  // Only what can show is highlighted (a cell is at most `width` cells; a character is at least
+  // one, and a code point at most two UTF-16 units): a minified line costs what a short one does.
+  let code = highlightCodeLine(cell.code.slice(0, width * 2), style.language);
   if (cell.span && look.word) {
     code = emphasize(code, cell.span, look.word);
   }
@@ -382,26 +384,30 @@ const gutterWidth = (rows: readonly Row[]): number => {
  */
 export const renderDiff = (lines: readonly DiffLine[], options: DiffViewOptions): DiffRender => {
   // A running tool's block is laid out again on every spinner tick: the same lines (diffOf keeps
-  // one array per tool content) at the same width and layout draw the same rows.
-  const key = JSON.stringify([options.width, options.layout, options.language, options.maxRows, options.indent, options.context]);
-  let cached = rendered.get(lines);
-  const hit = cached?.get(key);
+  // one array per tool content) drawn with the same options are the same rows.
+  let drawn = rendered.get(lines);
+  if (!drawn) {
+    drawn = [];
+    rendered.set(lines, drawn);
+  }
+  const hit = drawn.find((entry) => sameOptions(entry.options, options));
   if (hit) {
-    return hit;
+    return hit.result;
   }
   const result = drawDiff(lines, options);
-  if (!cached) {
-    cached = new Map();
-    rendered.set(lines, cached);
+  drawn.push({ options, result });
+  if (drawn.length > MAX_DRAWN) {
+    drawn.shift();
   }
-  if (cached.size >= 8) {
-    cached.clear();
-  }
-  cached.set(key, result);
   return result;
 };
 
-const rendered = new WeakMap<readonly DiffLine[], Map<string, DiffRender>>();
+/** Ways one diff is kept drawn: widths a resize passes through, both layouts. */
+const MAX_DRAWN = 32;
+const rendered = new WeakMap<readonly DiffLine[], Array<{ readonly options: DiffViewOptions; readonly result: DiffRender }>>();
+const sameOptions = (a: DiffViewOptions, b: DiffViewOptions): boolean =>
+  a.width === b.width && a.layout === b.layout && a.language === b.language && a.maxRows === b.maxRows
+    && a.indent === b.indent && a.context === b.context;
 
 const drawDiff = (lines: readonly DiffLine[], options: DiffViewOptions): DiffRender => {
   const indent = options.indent ?? DEFAULT_INDENT;
