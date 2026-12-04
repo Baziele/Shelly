@@ -15,7 +15,6 @@ import {
   formatPlan,
   formatStatus,
   formatSummary,
-  formatThought,
   formatTool,
   shortToolTitle,
   spinnerFrame,
@@ -28,6 +27,7 @@ import { fitLine, oneLine, seg, type Line } from './lines.js';
 import { createMarkdownStyle, MessageView, type StableSplit } from './message-view.js';
 import { lineToPaintRow } from './paint-line.js';
 import { toStyledText } from './styled.js';
+import { formatLiveThought, formatThoughtRow } from './thought.js';
 import { hasGapBefore, TurnModel, type Block, type LineBlock, type Phase, type PermissionRequest } from './turn-model.js';
 
 /** The host terminal as the agent view uses it: its size, and output. It is never asked anything. */
@@ -134,7 +134,7 @@ interface FrameSnapshot {
  * in a live region at the bottom that repaints in place.
  */
 export class AgentView {
-  private readonly model = new TurnModel();
+  private readonly model = new TurnModel({ now: () => this.now() });
   private readonly headless: HeadlessRenderer;
   private readonly region: LiveRegion;
   private readonly style: SyntaxStyle;
@@ -734,7 +734,8 @@ export class AgentView {
       }
     } else if (view.kind === 'text') {
       view.root.marginTop = gap ? 1 : 0;
-      const animated = block.kind === 'tool' && block.tool.status === 'in_progress' && !block.stopped;
+      const animated = (block.kind === 'tool' && block.tool.status === 'in_progress' && !block.stopped)
+        || (block.kind === 'thought' && !block.final);
       const spinnerChanged = animated && view.syncedSpinner !== context.spinner;
       if (view.syncedVersion !== block.version || view.syncedWidth !== context.width || spinnerChanged) {
         view.text.content = toStyledText(this.blockLines(block, context), this.colorDepth);
@@ -962,12 +963,16 @@ export class AgentView {
         return formatTool(block.tool, context, { stopped: block.stopped, permission: block.permission });
       case 'line':
         return lineBlockLines(block, context);
+      case 'thought':
+        return block.final
+          ? [formatThoughtRow(block.text, block.durationMs, context.width)]
+          : formatLiveThought(block.text, context.width, Math.floor(this.now() / SPINNER_INTERVAL_MS), this.colorDepth);
       case 'message':
         return [];
     }
   }
 
-  /** The live rows under the blocks: plan, permission prompt, thought and status. */
+  /** The live rows under the blocks: plan, permission prompt and status. */
   private extraLines(context: FormatContext): Line[] {
     const lines: Line[] = [];
     const hasContentAbove = (): boolean => lines.length > 0 || this.model.blocks.length > this.model.committed || this.model.committed > 0;
@@ -997,12 +1002,6 @@ export class AgentView {
     if (!ended && this.state !== 'finishing') {
       lines.push([]);
       const phase = this.model.phase;
-      if (this.model.thought && phase.type === 'thinking') {
-        const thought = formatThought(this.model.thought, context.width);
-        if (thought) {
-          lines.push(thought);
-        }
-      }
       const startedAt = this.model.startedAt ?? this.startedAt;
       lines.push(formatStatus({
         phase: phaseText(phase, this.agentName, context),
