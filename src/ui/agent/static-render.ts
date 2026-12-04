@@ -35,7 +35,7 @@ export const layoutMarkdown = async (markdown: string, width: number, requestedM
   try {
     // flexShrink 0: the box must report its full height, not the buffer's, or a tall answer is cut short.
     const root = new BoxRenderable(headless.renderer, { flexDirection: 'column', width: '100%', flexShrink: 0 });
-    const message = new MessageView(headless.renderer, createMarkdownStyle(headless.renderer), { codeMarks: colorDepth === 'none' });
+    const message = new MessageView(headless.renderer, createMarkdownStyle(headless.renderer), { codeMarks: colorDepth === 'none', ...(colorDepth ? { colorDepth } : {}) });
     root.add(message.root);
     headless.renderer.root.add(root);
     message.update(markdown, true);
