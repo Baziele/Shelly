@@ -71,12 +71,29 @@ const assertClean = (run: DemoRun): void => {
 
 describe('UI demo in a real terminal', { timeout: 120_000 }, () => {
   it('plays a tool-heavy turn: rows in order, summary last', async () => {
-    const run = await runDemo('tool-heavy');
+    let live: string[] = [];
+    const run = await runDemo('tool-heavy', {
+      during: async (driver) => {
+        // The thought streaming now: its latest heading over the last of its text.
+        await driver.waitForText(/^✻ Choosing what to run first$/m, { timeoutMs: 15_000 });
+        await driver.waitForText(/^ {2}.+ ▍$/m, { timeoutMs: 5_000 });
+        live = await driver.lines();
+      },
+    });
     assertClean(run);
+    const heading = live.findIndex((line) => line === '✻ Choosing what to run first');
+    assert.match(live[heading + 1] ?? '', /^ {2}\S/, live.join('\n'));
     const lines = contentLines(run);
     assert.equal(lines[0], '~/acme-web $ :: run the tests and fix what fails');
+    assert.ok(!lines.some((line) => line.includes('▍')), 'no live thought left behind');
+    const thoughts = lines.filter((line) => line.startsWith('✻'));
+    assert.equal(thoughts.length, 2, lines.join('\n'));
+    assert.match(thoughts[0]!, /^✻ Thought (?:briefly|for \d+s) · Planning the fix$/);
+    assert.match(thoughts[1]!, /^✻ Thought (?:briefly|for \d+s) · Deciding on the fix$/);
     const order = [
+      thoughts[0]!,
       '✗ $ pnpm test',
+      thoughts[1]!,
       '● Edit src/pages/Profile.tsx  +4 −1',
       '● Write src/pages/NotFound.tsx  +16',
       '● Edit src/profile/profile.test.ts  +8 −2',
@@ -141,6 +158,7 @@ describe('UI demo in a real terminal', { timeout: 120_000 }, () => {
     const run = await runDemo('history', { cols: 80, rows: 30 });
     const lines = contentLines(run);
     assert.match(lines[1]!, /^── “why does the dev server start on 3001” · claude · 2h ago ─+$/);
+    assert.equal(lines[3], '✻ Thought · Checking the Vite config');
     assert.match(lines.at(-3)!, /^… \(\d+ more lines\)$/);
   });
 
