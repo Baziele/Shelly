@@ -8,15 +8,23 @@ import { parseDiffLayout, type DiffLayoutSetting } from '../ui/agent/diff-view.j
  * without restarting anything. A missing file, a bad value or a key not
  * known yet reads as the default.
  *
- *   { "ui": { "diffLayout": "split" } }
+ *   { "ui": { "diffLayout": "split", "mouse": true } }
  */
 
 export interface UiSettings {
   /** How edits are laid out: `auto` (split when wide enough), `unified` or `split`. */
   readonly diffLayout: DiffLayoutSetting;
+  /**
+   * Click a row of a turn on screen (a bundle of tool calls, a thought, a
+   * step) to open or close it. Off by default: while it is on, the terminal
+   * reports the mouse to Shelly during a turn, so the mouse wheel cannot
+   * scroll the terminal's history until the turn ends (or is sent to the
+   * background with Esc).
+   */
+  readonly mouse: boolean;
 }
 
-export const DEFAULT_UI_SETTINGS: UiSettings = { diffLayout: 'auto' };
+export const DEFAULT_UI_SETTINGS: UiSettings = { diffLayout: 'auto', mouse: false };
 
 /** The UI settings in `shellyHome`'s config. Never throws. */
 export const readUiSettings = (shellyHome: string): UiSettings => {
@@ -34,5 +42,6 @@ export const readUiSettings = (shellyHome: string): UiSettings => {
   if (ui === null || typeof ui !== 'object') {
     return DEFAULT_UI_SETTINGS;
   }
-  return { diffLayout: parseDiffLayout((ui as { diffLayout?: unknown }).diffLayout) };
+  const { diffLayout, mouse } = ui as { diffLayout?: unknown; mouse?: unknown };
+  return { diffLayout: parseDiffLayout(diffLayout), mouse: mouse === true };
 };

@@ -274,6 +274,55 @@ describe('HostTerminal teardown', () => {
   }
 });
 
+describe('HostTerminal mouse reporting', () => {
+  it('turns it on and off once each, and off again on stop() whatever drew', async () => {
+    const { host, written } = fakeTerminal();
+    host.setMouseReporting(true);
+    host.setMouseReporting(true);
+    assert.equal(written().split('\u001b[?1000h\u001b[?1006h').length - 1, 1);
+    assert.equal(host.mouseReporting, true);
+    host.stop();
+    await sleep(5);
+    assert.ok(written().endsWith('\u001b[?1006l\u001b[?1000l\u001b[?2026l\u001b[0m\u001b[?25h'), JSON.stringify(written()));
+    assert.equal(host.mouseReporting, false);
+  });
+
+  it('turns it off on stop() even after the terminal was stopped once (the exit hook)', async () => {
+    const { host, written } = fakeTerminal();
+    host.stop();
+    host.setMouseReporting(true);
+    host.stop();
+    await sleep(5);
+    assert.ok(written().includes('\u001b[?1006l\u001b[?1000l'));
+  });
+
+  it('writes nothing more on stop() when it was turned off already', async () => {
+    const { host, written } = fakeTerminal();
+    host.setMouseReporting(true);
+    host.setMouseReporting(false);
+    host.stop();
+    await sleep(5);
+    assert.equal(written().split('\u001b[?1000l').length - 1, 1);
+  });
+
+  it('hands reports on while it is on, and drops those arriving just after it is off', async () => {
+    const { host, typed, answer } = fakeTerminal();
+    host.setMouseReporting(true);
+    await answer('\u001b[<0;3;4M');
+    host.setMouseReporting(false);
+    await answer('a\u001b[<0;3;4mb\u001b[<65;1;1M');
+    host.stop();
+    assert.deepEqual(typed, ['\u001b[<0;3;4M', 'ab']);
+  });
+
+  it('leaves reports alone when Shelly never turned it on (an app in the shell may use the mouse)', async () => {
+    const { host, typed, answer } = fakeTerminal();
+    await answer('\u001b[<0;3;4M');
+    host.stop();
+    assert.deepEqual(typed, ['\u001b[<0;3;4M']);
+  });
+});
+
 describe('HostTerminal input while a query waits', () => {
   it('passes keystrokes on at once, Ctrl-C included, instead of holding them for the reply', async () => {
     const { host, typed, answer } = fakeTerminal();

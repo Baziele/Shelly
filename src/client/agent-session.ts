@@ -518,8 +518,8 @@ export class AgentSession {
   /** A view drawn under `hold`, listening to the user from its first moment. */
   private showView(hold: Hold, agentName: string): Output {
     const { terminal, colorDepth } = this.host;
-    const { diffLayout } = readUiSettings(this.host.shellyHome);
-    const view = new AgentView(terminal, colorDepth, { agentName, cwd: this.host.cwd(), home: this.host.home, diffLayout });
+    const { diffLayout, mouse } = readUiSettings(this.host.shellyHome);
+    const view = new AgentView(terminal, colorDepth, { agentName, cwd: this.host.cwd(), home: this.host.home, diffLayout, mouse });
     const output: Output = { view, hold, target: undefined, live: undefined, cancelled: false, backgrounded: false };
     this.view = view;
     hold.keys = (data) => view.handleInput(data);

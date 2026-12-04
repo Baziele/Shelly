@@ -27,6 +27,10 @@ const LATE_REPLY_WINDOW_MS = 3000;
 const PARTIAL_REPORT_WAIT_MS = 50;
 /** The start of a cursor position report, cut off: ESC, ESC [, ESC [ ?, then digits and semicolons. */
 const PARTIAL_REPORT = /\u001b(?:\[\??(?:\d+(?:;\d*(?:;\d*)?)?)?)?$/;
+/** Mouse reports still on their way when reporting was turned off are dropped for this long after. */
+const LATE_MOUSE_MS = 1000;
+/** An SGR mouse report: never typed, so never text for the shell. */
+const MOUSE_REPORT = /\u001b\[<\d+;\d+;\d+[Mm]/g;
 
 /**
  * The real terminal Shelly runs in. Owns raw mode on stdin and is the only
@@ -45,6 +49,9 @@ export class HostTerminal {
   private started = false;
   /** Input that may be the first part of an owed reply split across reads (over SSH, say). */
   private partialReport: { text: string; timer: NodeJS.Timeout } | undefined;
+  /** Shelly turned mouse reporting on (the `ui.mouse` setting, while a turn is shown). */
+  private mouse = false;
+  private mouseOffAt = 0;
 
   constructor(
     private readonly input: NodeJS.ReadStream = process.stdin,
@@ -85,13 +92,16 @@ export class HostTerminal {
       }
     }
     this.input.pause();
-    if (this.started) {
+    if (this.started || this.mouse) {
       this.started = false;
+      // A terminal left reporting the mouse would type a report into the shell at every click.
+      const mouse = this.mouse ? ansi.mouseOff : '';
+      this.mouse = false;
       const output = this.output;
       // Writing to a stream that has ended or been destroyed fails later, as an error event.
       if (output.writable && !output.destroyed) {
         try {
-          output.write(ansi.endSynchronizedUpdate + ansi.resetStyle + ansi.showCursor);
+          output.write(mouse + ansi.endSynchronizedUpdate + ansi.resetStyle + ansi.showCursor);
         } catch {
           // Nothing left to draw on.
         }
@@ -130,6 +140,27 @@ export class HostTerminal {
     if (data) {
       this.output.write(data);
     }
+  }
+
+  /** Whether Shelly has mouse reporting on. */
+  get mouseReporting(): boolean {
+    return this.mouse;
+  }
+
+  /**
+   * Turn mouse reporting on or off. It is turned off by stop() whatever
+   * happened, and reports that arrive just after it is turned off (sent
+   * before the terminal saw it) are dropped, never handed on as input.
+   */
+  setMouseReporting(on: boolean): void {
+    if (on === this.mouse) {
+      return;
+    }
+    this.mouse = on;
+    if (!on) {
+      this.mouseOffAt = Date.now();
+    }
+    this.write(on ? ansi.mouseOn : ansi.mouseOff);
   }
 
   /**
@@ -171,6 +202,9 @@ export class HostTerminal {
       clearTimeout(this.partialReport.timer);
       text = this.partialReport.text + text;
       this.partialReport = undefined;
+    }
+    if (!this.mouse && this.mouseOffAt > 0 && Date.now() - this.mouseOffAt < LATE_MOUSE_MS) {
+      text = text.replace(MOUSE_REPORT, '');
     }
     // A reply still owed for an earlier query (the plain echo of a DEC answer) comes ahead of a
     // new query's own: taken as that query's answer, it would leave the new query's to reach the shell.
