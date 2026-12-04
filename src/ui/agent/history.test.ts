@@ -89,6 +89,24 @@ describe('renderHistory', () => {
     assert.deepEqual(lines.slice(1), [':: go', '✻ Thought · First look', '● tool a', '● tool b', '✻ Thought · After b', '  … 2 more tool calls']);
   });
 
+  it('rebuilds thoughts as the live view does, a plan mid-thought and a thought resumed after a tool alike', async () => {
+    const thought = (seq: number, messageId: string, text: string, replace = false): ThreadEvent =>
+      ({ seq, type: 'message.chunk', turnId: 't', messageId, kind: 'thought', text, ...(replace ? { replace } : {}) });
+    const events: ThreadEvent[] = [
+      { seq: 1, type: 'turn.started', turnId: 't', text: 'go', at: now - 5000 },
+      thought(2, 'th1', '**Planning**\n\nFirst'),
+      { seq: 3, type: 'plan.updated', turnId: 't', entries: [] },
+      thought(4, 'th1', ' the plan.'),
+      { seq: 5, type: 'tool.updated', turnId: 't', tool: { id: 'a', title: 'tool a', kind: 'other', status: 'completed', locations: [], content: [] } },
+      // The same message going on after a tool: the live view shows it as a thought of its own.
+      thought(6, 'th1', ' **Checking**\n\nIt runs.'),
+      // Replayed whole: it updates that thought, not the first.
+      thought(7, 'th1', '**Checking again**\n\nIt runs.', true),
+    ];
+    const lines = await shown(await renderHistory(events, options(60)), 60);
+    assert.deepEqual(lines.slice(1), [':: go', '✻ Thought · Planning', '● tool a', '✻ Thought · Checking again']);
+  });
+
   it('says so when a thread has no exchange yet', async () => {
     const lines = await shown(await renderHistory([], options(60)), 60);
     assert.equal(lines[1], 'Nothing here yet.');
