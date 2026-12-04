@@ -122,16 +122,22 @@ describe('TurnModel', () => {
     assert.deepEqual(kinds(model), ['tool', 'summary']);
   });
 
-  it('ends a thought on a permission prompt, a plan or a notice', () => {
+  it('keeps one thought going through a permission prompt, a plan or a notice that arrives mid-thought', () => {
     for (const event of [
       ask('p1'),
       ev<'plan.updated'>({ type: 'plan.updated', turnId: 't', entries: [] }),
       ev<'notice'>({ type: 'notice', turnId: 't', level: 'info', text: 'hi' }),
     ]) {
       const model = new TurnModel();
-      model.apply(text('th', 'Hmm.', 'thought'));
+      model.apply(text('th', '**Planning**\n\nHmm.', 'thought'));
       model.apply(event);
-      assert.equal(model.blocks[0]?.final, true, event.type);
+      model.apply(text('th', ' Right.', 'thought'));
+      const thoughts = model.blocks.filter((block) => block.kind === 'thought');
+      assert.equal(thoughts.length, 1, `one thought row, not two (${event.type})`);
+      assert.equal(thoughts[0]?.kind === 'thought' && thoughts[0].text, '**Planning**\n\nHmm. Right.', event.type);
+      assert.equal(thoughts[0]?.final, false, `still streaming after a ${event.type}`);
+      model.apply(text('m', 'Done.'));
+      assert.equal(thoughts[0]?.final, true, 'text ends it');
     }
   });
 

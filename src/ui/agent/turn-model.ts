@@ -168,8 +168,9 @@ export class TurnModel {
     if (this.ended && event.type !== 'mode.changed' && event.type !== 'notice') {
       return;
     }
-    // Anything else happening ends the thought streaming now.
-    if (event.type !== 'turn.started' && !(event.type === 'message.chunk' && (event.kind === 'thought' || event.text === ''))) {
+    // The agent moving on ends the thought streaming now: text, a tool, the turn's end. A plan,
+    // notice, mode change or permission event can arrive mid-thought, which then goes on.
+    if ((event.type === 'message.chunk' && event.kind !== 'thought' && event.text !== '') || event.type === 'tool.updated' || event.type === 'turn.ended') {
       this.closeThought();
     }
     switch (event.type) {
