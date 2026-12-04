@@ -126,7 +126,7 @@ describe('AgentView', { timeout: 30_000 }, () => {
     const unified = lines.find((line) => line.includes('return <ProfileCard user={user} />'));
     assert.match(unified ?? '', /^ {2}40 - {3}return <ProfileCard/, lines.join('\n'));
     const split = lines.find((line) => line.includes("name: 'Ada' });"));
-    assert.match(split ?? '', /^ {2}23 - .*│23 \+ .*Ada Lovelace/, lines.join('\n'));
+    assert.match(split ?? '', /^ {3}23 - .*│ 23 \+ .*Ada Lovelac/, lines.join('\n'));
   });
 
   it('draws a live edit again when the layout is switched', async () => {
@@ -140,7 +140,7 @@ describe('AgentView', { timeout: 30_000 }, () => {
       },
     }));
     assert.equal(view.effectiveDiffLayout, 'split', 'auto at 140 columns');
-    const isSplit = (lines: string[]): boolean => lines.some((line) => /^ {3}1 - const a = 1; +│ 1 \+ const a = 2;/.test(line));
+    const isSplit = (lines: string[]): boolean => lines.some((line) => /^ {4}1 - const a = 1; +│ {2}1 \+ const a = 2;/.test(line));
     const split = await eventually(() => term.allLines(), isSplit);
     assert.ok(isSplit(split), split.join('\n'));
     assert.equal(view.toggleDiffLayout(), 'unified');

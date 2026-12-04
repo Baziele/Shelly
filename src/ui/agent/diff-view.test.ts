@@ -35,6 +35,12 @@ describe('changed spans', () => {
     assert.equal(after.slice(...spans.after), '1 · Bits and bytes');
   });
 
+  it('leaves the space around a change untinted', () => {
+    const after = "name: 'Ada Lovelace' }";
+    const spans = changedSpans("name: 'Ada' }", after)!;
+    assert.equal(after.slice(...spans.after), 'Lovelace');
+  });
+
   it('marks a word changed inside it as a whole', () => {
     const spans = changedSpans('const total = count;', 'const total = counter;')!;
     assert.equal('const total = counter;'.slice(...spans.after), 'counter');
@@ -138,11 +144,11 @@ describe('split layout', () => {
     assert.equal(rows.length, 5);
     const sides = rows.map((row) => lineText(row).split('│').map((side) => side.trimEnd()));
     assert.deepEqual(sides, [
-      ['  12   <nav class="toc">', '12   <nav class="toc">'],
-      ['  13 -   <a href="#bits">Bits</a>', '13 +   <a href="#bits">1 · Bits and bytes</a>'],
-      ['  14 -   <a href="#gates">Gates</a>', '14 +   <a href="#gates">2 · Logic gates</a>'],
-      ['', '15 +   <a href="#adder">3 · Adding</a>'],
-      ['  15   </nav>', '16   </nav>'],
+      ['   12   <nav class="toc">', ' 12   <nav class="toc">'],
+      ['   13 -   <a href="#bits">Bits</a>', ' 13 +   <a href="#bits">1 · Bits and bytes</a>'],
+      ['   14 -   <a href="#gates">Gates</a>', ' 14 +   <a href="#gates">2 · Logic gates</a>'],
+      ['', ' 15 +   <a href="#adder">3 · Adding</a>'],
+      ['   15   </nav>', ' 16   </nav>'],
     ]);
     assert.equal(textOn(rows[1]!, DIFF.removeWord), 'Bits');
     assert.equal(textOn(rows[1]!, DIFF.addWord), '1 · Bits and bytes');

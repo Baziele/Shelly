@@ -95,9 +95,16 @@ export const changedSpans = (before: string, after: string): { readonly before: 
     return undefined;
   }
   const offset = (chars: string[], count: number): number => chars.slice(0, count).join('').length;
+  /** The span without space at its ends: a tint on a space reads as a stray block. */
+  const trimmed = (text: string, start: number, end: number): Span => {
+    const inner = text.slice(start, end);
+    const lead = inner.length - inner.trimStart().length;
+    const trail = inner.trimStart().length - inner.trim().length;
+    return inner.trim() === '' ? [start, end] : [start + lead, end - trail];
+  };
   return {
-    before: [offset(a, prefix), offset(a, a.length - suffix)],
-    after: [offset(b, prefix), offset(b, b.length - suffix)],
+    before: trimmed(before, offset(a, prefix), offset(a, a.length - suffix)),
+    after: trimmed(after, offset(b, prefix), offset(b, b.length - suffix)),
   };
 };
 
@@ -380,7 +387,8 @@ export const renderDiff = (lines: readonly DiffLine[], options: DiffViewOptions)
     }
   }
   const shownChanges = rows.reduce((sum, row) => sum + changedIn(row), 0);
-  const style: CellStyle = { gutter: gutterWidth(rows), language: options.language, quietNumbers: layout === 'split' };
+  // A split pane's numbers keep a cell clear of the separator.
+  const style: CellStyle = { gutter: gutterWidth(rows) + (layout === 'split' ? 1 : 0), language: options.language, quietNumbers: layout === 'split' };
   return {
     rows: rows.map((row) => drawRow(row, options.width, indent, style)),
     hiddenChanges: totalChanges - shownChanges,
