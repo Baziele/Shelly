@@ -267,6 +267,70 @@ const logicalLines = (terminal: xterm.Terminal): string[] => {
   return lines;
 };
 
+describe('LiveRegion: which live row is on a screen row', () => {
+  /** Every live row is found on the screen row the terminal shows it on. */
+  const check = async (term: ReturnType<typeof emulate>, region: LiveRegion, live: readonly string[], label: string): Promise<void> => {
+    const visible = await term.visible();
+    live.forEach((text, index) => {
+      const at = visible.indexOf(text);
+      assert.ok(at >= 0, `${label}: ${text} is not on screen`);
+      assert.equal(region.liveRowAt(at + 1), index, `${label}: ${text}`);
+    });
+    const cursor = await term.cursor();
+    assert.equal(region.liveRowAt(cursor.row), live.length - 1, `${label}: the parked row`);
+  };
+
+  it('follows the region as it grows, shrinks, commits and scrolls at the bottom of the screen', async () => {
+    const term = emulate(20, 8);
+    term.screen.write('$ one\r\n$ two\r\n$ :: go');
+    const region = new LiveRegion(term.screen, 'truecolor', { marginRows: 1 });
+    region.start(await term.cursor());
+    const steps: Array<[commit: string[], live: string[]]> = [
+      [[], ['l0', 'l1']],
+      [[], ['l0', 'l1', 'l2', 'l3']],
+      [['c0'], ['l1', 'l2', 'l3', 'l4', 'l5']],
+      [[], ['l1', 'l2']],
+      [['c1', 'c2', 'c3'], ['m0', 'm1', 'm2', 'm3', 'm4', 'm5']],
+      [[], ['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6']],
+      [['m0', 'm1'], ['m2', 'm3']],
+    ];
+    for (const [index, [commit, live]] of steps.entries()) {
+      region.update(rows(...commit), rows(...live));
+      await check(term, region, live, `step ${index}`);
+    }
+    assert.equal(region.liveRowAt(0), undefined);
+    assert.equal(region.liveRowAt(100), undefined);
+  });
+
+  it('does not know after a resize until told where the cursor is, and only for where it is now', async () => {
+    const term = emulate(20, 8);
+    const region = new LiveRegion(term.screen, 'truecolor', { marginRows: 1 });
+    region.start({ row: 1, col: 1 });
+    region.update([], rows('a', 'b', 'c'));
+    assert.equal(region.positionKnown, true);
+    term.terminal.resize(15, 8);
+    region.relayout();
+    assert.equal(region.positionKnown, false);
+    region.update([], rows('a', 'b', 'c'));
+    assert.equal(region.liveRowAt(1), undefined);
+    const stale = region.moveCount;
+    region.update([], rows('a', 'b', 'c', 'd'));
+    region.setParkedRow((await term.cursor()).row - 1, stale);
+    assert.equal(region.positionKnown, false, 'an answer from before the region moved is not taken');
+    region.setParkedRow((await term.cursor()).row, region.moveCount);
+    await check(term, region, ['a', 'b', 'c', 'd'], 'told');
+  });
+
+  it('knows nothing once finished', async () => {
+    const term = emulate(20, 8);
+    const region = new LiveRegion(term.screen, 'truecolor');
+    region.start({ row: 1, col: 1 });
+    region.update([], rows('a'));
+    region.finish();
+    assert.equal(region.liveRowAt(1), undefined);
+  });
+});
+
 describe('LiveRegion through a resize', () => {
   /*
    * The invariants, in a terminal that rewraps rows and in one that does
