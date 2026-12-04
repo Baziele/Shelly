@@ -188,16 +188,41 @@ command's output, while a small live region at the bottom repaints in place
 line). OpenTUI lays out and styles everything in memory, including streaming
 markdown, code and diffs; Shelly decides where it lands on screen.
 
-An item moves to scrollback once it and everything before it are final, so
-nothing already in scrollback ever needs to change. A long streamed answer
-moves there a markdown block at a time while the rest still streams.
+Items reach scrollback in order, never before everything ahead of them is
+final, so nothing already in scrollback ever needs to change. Until then a
+turn's finished items can still be opened and closed, so they wait on
+screen (`planCommit` in `agent-view.ts`):
 
-Consecutive tool calls are one item, a bundle (`bundle.ts`): it stays in the
-live region, unfolded with a row per step, while any of its steps runs or
-another may still join it (nothing else has followed it yet), then goes to
-scrollback folded, as one row that says what it did, with the rows of steps
-that failed under it. A tool call on its own draws as a single step with its
-details (output, diff) under it.
+- Items before the first one that can be opened or closed (a bundle, a
+  finished thought, a step with details) have nothing to change and go to
+  scrollback as soon as they are final. A long streamed answer with nothing
+  foldable before it goes there a markdown block at a time while the rest
+  still streams.
+- From that item on, finished items stay in the live region while the whole
+  turn fits on screen (`LiveRegion.maxLiveRows`). When it no longer fits,
+  the oldest go, as far as it takes to fit, in whatever state they are in.
+- When the turn ends, or is sent to the background, every final item goes,
+  as it is drawn.
+
+Consecutive tool calls are one item, a bundle (`bundle.ts`): unfolded, with
+a row per step, while any of its steps runs or another may still join it
+(nothing else has followed it yet), then folded, as one row that says what
+it did, with the rows of steps that failed under it. A tool call on its own
+draws as a single step with its details (output, diff) under it; a finished
+thought is one row.
+
+While a turn runs, ↑/↓ move a focus over what can be opened (`folding.ts`):
+⏎ or → opens it, ⏎ or ← closes it; in an open bundle ↑/↓ also move through
+its steps, and ⏎ opens one step's details. Esc clears a focus before it
+backgrounds the turn. The focused row is marked where it is painted (`▌`
+and a selection tint, `focus-row.ts`), never in its layout, so moving the
+focus lays nothing out again and the mark never reaches scrollback; a
+focused item that goes to scrollback hands the focus to the next item still
+live. Each item is drawn again only when its content, width or open state
+changes. With `ui.mouse` on, the terminal reports the mouse while the turn
+is shown and a click on such a row toggles it; `HostTerminal` owns the
+mode, turns it off on every way out (including a crash and process exit),
+and drops reports that arrive after, so none reach the shell.
 
 Only committed rows end in a line feed. A repaint rewrites just the rows that
 changed and moves between live rows with cursor-down or IND (which scrolls
@@ -205,6 +230,12 @@ exactly as a line feed does), so it writes no lines. Some terminals keep
 history as the last N lines they were sent and replay it when the view is
 shown again (T3 Code's built-in terminal keeps 5,000); repaints written as line feeds
 would push the user's history out within minutes of spinner ticks.
+
+The price of a taller live region: a terminal resized while a turn is on
+screen keeps, above the redrawn region, what it pushed out of view or
+rewrapped of the live rows (see `LiveRegion`), so after a resize some rows
+that were live may show twice in scrollback, as many as the region held.
+Nothing is lost and nothing committed changes.
 
 The pieces, in `src/ui/` and `src/render/`: `AgentView` (a running turn),
 `renderHistory` (a past exchange, printed statically), `PromptView` with its
