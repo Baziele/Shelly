@@ -60,24 +60,24 @@ describe('opening and closing a turn on screen', { timeout: 120_000 }, () => {
     const { driver } = stack;
     await startTurn(stack);
 
-    // The first ↑ focuses the newest piece that opens: the edit (its diff is on screen).
+    // The first ↑ focuses the newest piece that opens: the edit, folded to its row once done.
     await driver.press('up');
     await driver.waitForText(new RegExp(`^${MARK}✓ ~ Edited`, 'm'));
-    await driver.waitForText(/⏎ close/);
-    // Up to the bundle, open it, then the second step's details.
+    await driver.waitForText(/⏎ open/);
+    // Up to the bundle (the thought before its tool calls is in it), open it, then the command's details.
     await driver.press('up');
     await driver.waitForText(new RegExp(`^${MARK}▸ 3 steps`, 'm'));
     await driver.press('enter');
     await driver.waitForText(new RegExp(`^${MARK}▾ 3 steps`, 'm'));
-    await driver.press('down', 3);
+    await driver.press('down', 4);
     await driver.waitForText(new RegExp(`^${MARK} +✓ +\\$ Ran +pnpm test`, 'm'));
     await driver.press('enter');
     await driver.waitForText(/not ok 1 - greet adds a comma/);
-    // The thought, opened to its text.
-    await driver.press('up', 5);
-    await driver.waitForText(new RegExp(`^${MARK}✻ Thought`, 'm'));
+    // The thought, a step of the bundle, opened to its text.
+    await driver.press('up', 3);
+    await driver.waitForText(new RegExp(`^${MARK} +✻ Thought`, 'm'));
     await driver.press('right');
-    await driver.waitForText(/^ {2}Then I will fix the greeting and run the tests again\.$/m);
+    await driver.waitForText(/^ +Then I will fix the greeting and run the tests again\. *$/m);
     // Esc clears the focus; the turn is still on screen.
     await driver.press('esc');
     await driver.waitFor((lines) => !lines.some((line) => line.includes(MARK)), 'the focus to clear');
@@ -85,12 +85,11 @@ describe('opening and closing a turn on screen', { timeout: 120_000 }, () => {
 
     const lines = turnRows(await stopTurn(stack));
     const order = [
-      /^✻ Thought (?:briefly|for \d+s) · Reading the project$/,
-      /^ {2}I will look at the entry point/,
       /^▾ 3 steps\b/,
+      /^ +✻ Thought (?:briefly|for \d+s) · Reading the project *$/,
+      /^ +I will look at the entry point/,
       /◎ Read +\S*src\/greet\.ts/,
       /\$ Ran +pnpm test/,
-      /not ok 1 - greet adds a comma/,
       /^The greeting lacks a comma/,
       /^✓ ~ Edited +\S*src\/greet\.ts/,
       /^Now the tests again/,
@@ -103,6 +102,25 @@ describe('opening and closing a turn on screen', { timeout: 120_000 }, () => {
     assert.deepEqual(positions, [...positions].sort((a, b) => a - b), lines.join('\n'));
     assert.ok(!lines.some((line) => line.includes(MARK)), `the focus mark reached scrollback:\n${lines.join('\n')}`);
     assert.ok(!lines.some((line) => /esc background|↑↓ select/.test(line)), 'the status line is gone');
+  });
+
+  it('folds tool calls and the thoughts between them into one bundle, in scrollback after the turn', async () => {
+    stack = await startStack({ cols: 100, rows: 40 });
+    const { driver } = stack;
+    await driver.type('::');
+    await driver.waitForText(':: Ask Shelly', { timeoutMs: 15_000 });
+    await driver.type('interleave thinking');
+    await driver.press('enter');
+    // While it runs: one bundle, unfolded, its thoughts among its steps.
+    await driver.waitForText(/^▾ 3 steps so far/m, { timeoutMs: 20_000 });
+    await driver.waitForText(/^ +✻ Thought .* · Reading the entry point/m);
+    await driver.waitFor((lines) => lines.some((line) => /^\$ /.test(line.trimEnd())) && lines.some((line) => /Added the comma/.test(line)), 'the turn to end', { timeoutMs: 20_000 });
+    const all = allLines(stack);
+    const lines = all.slice(all.findLastIndex((line) => line.includes(':: interleave thinking')) + 1);
+    assert.equal(count(lines, /^▸ 3 steps {2}ran ls · read greet\.ts · edited greet\.ts +\+1 −1 +\d+\.\ds$/), 1, shown(lines));
+    assert.equal(count(lines, /✻ Thought/), 0, `a thought outside its bundle:${shown(lines)}`);
+    assert.equal(count(lines, /\$ Ran|◎ Read|~ Edited|file-\d+\.ts|Hello, /), 0, `a step or its output outside the bundle:${shown(lines)}`);
+    assert.equal(count(lines, /^Added the comma to the greeting\.$/), 1, shown(lines));
   });
 
   it('keeps working through a resize mid-turn: committed rows stay, nothing is lost', async () => {
@@ -123,7 +141,7 @@ describe('opening and closing a turn on screen', { timeout: 120_000 }, () => {
     await sleep(400);
 
     const lines = turnRows(await stopTurn(stack));
-    for (const pattern of [/^✻ Thought/, /▸ 3 steps/, /^The greeting lacks a comma/, /✓ ~ Edited +\S*src\/greet\.ts/, /^Now the tests again/, /◼ Stopped/]) {
+    for (const pattern of [/▸ 3 steps/, /^The greeting lacks a comma/, /✓ ~ Edited +\S*src\/greet\.ts/, /^Now the tests again/, /◼ Stopped/]) {
       assert.ok(count(lines, pattern) >= 1, `${pattern} is lost:\n${lines.join('\n')}`);
     }
     assert.equal(count(lines, /◼ Stopped/), 1);

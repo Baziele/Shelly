@@ -5,7 +5,7 @@ import { Bundle, MAX_LIVE_STEPS } from './bundle.js';
 import { lineText, lineWidth, type Line } from './lines.js';
 import { resolveColors, STEP, SYNTAX } from './palette.js';
 import { formatStep, formatStepRow, highlightCommand, searchOf, stepTime, type StepContext } from './steps.js';
-import type { ToolBlock } from './turn-model.js';
+import type { ThoughtBlock, ToolBlock } from './turn-model.js';
 
 const CWD = '/home/dev/app';
 
@@ -40,6 +40,10 @@ const edit = (path: string, oldText: string, newText: string) =>
   step({ title: `Edit ${CWD}/${path}`, kind: 'edit', locations: [{ path: `${CWD}/${path}`, line: 10 }], content: [{ type: 'diff', path: `${CWD}/${path}`, oldText, newText, truncated: false }] });
 const search = (pattern: string, where: string, output: string) =>
   step({ title: `grep -n "${pattern}" ${CWD}/${where}`, kind: 'search', content: [{ type: 'text', text: output, truncated: false }] });
+/** A thought from `start` for `ms` (still streaming when `ms` is undefined). */
+const thought = (text: string, start: number, ms?: number): ThoughtBlock => ({
+  kind: 'thought', key: `k${keys++}`, messageId: `th${keys}`, text, startedAt: start, durationMs: ms, final: ms !== undefined, version: 0,
+});
 const lines = (count: number, prefix = 'const x') => Array.from({ length: count }, (_, index) => `${prefix}${index} = ${index};`).join('\n');
 
 describe('steps', () => {
@@ -53,7 +57,7 @@ describe('steps', () => {
       step({ title: 'Create task: tidy up', kind: 'think' }),
     ].map((block) => lineText(formatStepRow(block, context(80))));
     assert.deepEqual(rows, [
-      '✓ $ Ran      pnpm test --filter profile                                   ✓ 0.4s',
+      '✓ $ Ran      pnpm test --filter profile                                     0.4s',
       '✓ ◎ Read     src/pages/Profile.tsx                                      38 lines',
       '✓ + Wrote    src/pages/NotFound.tsx                                          +16',
       '✓ ~ Edited   src/a.ts                                                      +5 −1',
@@ -86,7 +90,7 @@ describe('steps', () => {
 
   it('keep a step on its own with its details, as before bundles', () => {
     const rows = text(formatStep(run('make', { start: 0, end: 1200 }, 'cc a.c\ncc b.c\nld app'), context(60)));
-    assert.deepEqual(rows, ['✓ $ Ran      make                                     ✓ 1.2s', '  │ cc a.c', '  │ cc b.c', '  │ ld app']);
+    assert.deepEqual(rows, ['✓ $ Ran      make                                       1.2s', '  │ cc a.c', '  │ cc b.c', '  │ ld app']);
   });
 
   it('say how a step waits, runs, stops or was rejected', () => {
@@ -240,6 +244,66 @@ describe('a bundle, unfolded while it runs', () => {
     const bundle = new Bundle([run('pnpm --filter "@acme/web" test -- --reporter=verbose', { start: 0 }, 'a very long line of output that will not fit at all in a narrow terminal'), write('src/文件.ts', lines(40), { start: 0 })], true);
     for (let width = 40; width <= 160; width += 7) {
       for (const line of bundle.unfolded(context(width))) {
+        assert.ok(lineWidth(line) <= width, `${width}: ${lineText(line)}`);
+      }
+    }
+  });
+});
+
+describe('a bundle with thoughts between its steps', () => {
+  const mixed = (running = false): Bundle => new Bundle([
+    thought('**Looking around**\n\nFirst the files.', 0, 2000),
+    run('ls', { start: 2000, end: 2400 }),
+    thought('**Checking the tests**\n\nThen the test run.', 2400, 3000),
+    read('a.ts'),
+    thought('**Wrapping up**\n\nAll good.', 6000, 1500),
+  ], running);
+
+  it('counts its tool calls and says what they did; its time spans every step, thoughts too', () => {
+    const [row, ...rest] = text(mixed().folded(context(80)));
+    assert.equal(row, '▸ 2 steps  ran ls · read a.ts                                               7.5s');
+    assert.deepEqual(rest, []);
+    assert.equal(text(new Bundle([thought('**Hm**', 0, 1000), run('ls', { start: 1000, end: 1200 })], false).folded(context(40)))[0], '▸ 1 step  ran ls                    1.2s');
+  });
+
+  it('lists a finished thought as its row among the steps, in order, and opens it to its text', () => {
+    const bundle = mixed();
+    const { lines: rows, stepRows } = bundle.unfoldedLayout(context(80));
+    assert.deepEqual(text(rows), [
+      '▾ 2 steps                                                                   7.5s',
+      '      ✻ Thought for 2s · Looking around',
+      '   ✓  $ Ran      ls                                                      0.4s',
+      '      ✻ Thought for 3s · Checking the tests',
+      '   ✓  ◎ Read     a.ts                                                38 lines',
+      '      ✻ Thought for 1s · Wrapping up',
+    ]);
+    assert.deepEqual(stepRows, [1, 2, 3, 4, 5]);
+    assert.deepEqual(bundle.shownSteps, [0, 1, 2, 3, 4]);
+    assert.ok(rows[1]!.slice(1).every((segment) => segment.bg === STEP.panel), 'a thought sits on the panel');
+    const glyph = rows[1]!.find((segment) => segment.text.startsWith('✻'));
+    assert.equal(glyph?.tone, 'accent');
+    assert.equal(rows[1]!.find((segment) => segment.text === 'Looking around')?.tone, 'muted');
+
+    const open = text(bundle.unfolded(context(80), 2));
+    assert.deepEqual(open.slice(3, 6), ['      ✻ Thought for 3s · Checking the tests', '        Then the test run.', '   ✓  ◎ Read     a.ts                                                38 lines']);
+  });
+
+  it('shows a thought streaming in a running bundle live, and gives it no focus', () => {
+    const bundle = new Bundle([run('ls', { start: 0, end: 400 }), thought('**Reading the output**\n\nThe listing has three files', 400)], true);
+    const { lines: rows, stepRows } = bundle.unfoldedLayout({ ...context(60, 2400), tick: 0, colorDepth: 'truecolor' });
+    assert.deepEqual(text(rows), [
+      '▾ 1 step so far                                         2.4s',
+      '   ✓  $ Ran      ls                                  0.4s',
+      '      ✻ Reading the output',
+      '        The listing has three files ▍',
+    ]);
+    assert.deepEqual(stepRows, [1, -1]);
+    assert.deepEqual(bundle.shownSteps, [0], 'nothing to open on a thought still streaming');
+  });
+
+  it('fits every row from 40 columns up', () => {
+    for (let width = 40; width <= 120; width += 9) {
+      for (const line of [...mixed(true).unfolded(context(width), 2), ...mixed().folded(context(width))]) {
         assert.ok(lineWidth(line) <= width, `${width}: ${lineText(line)}`);
       }
     }

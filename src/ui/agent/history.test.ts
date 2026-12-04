@@ -49,14 +49,12 @@ describe('renderHistory', () => {
     const lines = await shown(await renderHistory(fixtureEvents(fixture, now), options(100)), 100);
     assert.match(lines[0]!, /^── “why does the dev server start on 3001” · claude · 2h ago ─+$/);
     assert.equal(lines[0]!.length, 100);
-    assert.deepEqual(lines.slice(1, 6).map(spaced), [
+    // The thoughts between the tool calls are in their bundle, as the live view leaves them.
+    assert.deepEqual(lines.slice(1, 3).map(spaced), [
       ':: why does the dev server start on port 3001?',
-      '✻ Thought · Checking the Vite config',
-      '✓ ◎ Read vite.config.ts 30 lines',
-      '✻ Thought · The config does not set a port, so something must already hold 3000',
-      '▸ 2 steps ran lsof · edited vite.config.ts +1 −1',
+      '▸ 3 steps read vite.config.ts · ran lsof · edited vite.config.ts +1 −1',
     ]);
-    assert.equal(lines[6], '');
+    assert.equal(lines[3], '');
     assert.ok(lines.some((line) => line.startsWith('Vite starts on 3001 because')));
     assert.match(lines.at(-3)!, /^… \(\d+ more lines\)$/);
     assert.equal(lines.at(-1), '✓ 14s · 3 tools');
@@ -88,7 +86,9 @@ describe('renderHistory', () => {
     assert.ok(!lines.some((line) => line.includes('HelHello')));
   });
 
-  it('folds a run of tools into a bundle, draws a lone tool as its step row, thoughts between them', async () => {
+  it('folds a run of tools and the thoughts between them into a bundle, draws a lone tool as its step row, thoughts alone as rows', async () => {
+    const failed = (id: string, command: string): ToolCall =>
+      ({ ...run(id, command), status: 'failed', content: [{ type: 'text', text: 'Error: 3 problems', truncated: false }] });
     const lines = await shown(await renderHistory([
       turn(),
       thought(2, 'th1', '**First look**\n\nHm.'),
@@ -97,59 +97,66 @@ describe('renderHistory', () => {
       tool(5, write('c', 'src/NotFound.tsx', 'x\ny\nz\n')),
       thought(6, 'th2', 'Now the test.'),
       tool(7, edit('d', 'src/profile.test.ts')),
+      thought(8, 'th3', 'That should do.'),
       // Text between runs splits them, as it did live; only the turn's last message shows, as its answer.
-      text(8, 'm1', 'Running it.'),
-      tool(9, run('e', 'pnpm test')),
-      tool(10, { ...run('f', 'pnpm lint'), status: 'failed', content: [{ type: 'text', text: 'Error: 3 problems', truncated: false }] }),
-      text(11, 'm2', 'Done.'),
-      ended(12),
-    ], options(80)), 80);
+      text(9, 'm1', 'Running it.'),
+      tool(10, run('e', 'pnpm test')),
+      text(11, 'm2', 'Linting.'),
+      tool(12, failed('f', 'pnpm lint')),
+      text(13, 'm3', 'Fixing.'),
+      tool(14, read('g', 'a.ts')),
+      tool(15, failed('h', 'pnpm lint')),
+      text(16, 'm4', 'Hm.'),
+      thought(17, 'th4', 'Nothing to run.'),
+      text(18, 'm5', 'Done.'),
+      ended(19),
+    ], options(100)), 100);
     assert.deepEqual(lines.slice(1).map((line) => spaced(line.trimEnd())), [
       ':: go',
-      '✻ Thought · First look',
-      '▸ 3 steps ran ls · read package.json · wrote NotFound.tsx +3',
-      '✻ Thought · Now the test',
-      '✓ ~ Edited src/profile.test.ts +1 −1',
-      '▸ 2 steps ran pnpm · 1 failed',
+      '▸ 4 steps ran ls · read package.json · wrote NotFound.tsx · edited profile.test.ts +4 −1',
+      '✓ $ Ran pnpm test',
+      '✗ $ Ran pnpm lint',
+      ' Error: 3 problems',
+      '▸ 2 steps read a.ts · ran pnpm · 1 failed',
       ' ✗ $ Ran pnpm lint',
       ' Error: 3 problems',
+      '✻ Thought · Nothing to run',
       '',
       'Done.',
       '',
-      '✓ 5s · 6 tools',
+      '✓ 5s · 8 tools',
     ]);
     assert.ok(!lines.some((line) => /\d\.\ds/.test(line)), 'no step times: stored events carry none');
   });
 
   it('cuts the thoughts and steps after whole pieces, and counts the steps left', async () => {
+    // Runs set apart by a notice (not shown), each a thought and two tools: a bundle of two steps.
     const many = (count: number): ThreadEvent[] => [
       turn(),
       ...Array.from({ length: count }, (_, index): ThreadEvent[] => [
-        thought(2 + index * 3, `th${index}`, `Step ${index}`),
-        tool(3 + index * 3, run(`a${index}`, `make a${index}`)),
-        tool(4 + index * 3, run(`b${index}`, `make b${index}`)),
+        { seq: 2 + index * 4, type: 'notice', turnId: 't', level: 'info', text: `Round ${index}` },
+        thought(3 + index * 4, `th${index}`, `Step ${index}`),
+        tool(4 + index * 4, run(`a${index}`, `make a${index}`)),
+        tool(5 + index * 4, run(`b${index}`, `make b${index}`)),
       ]).flat(),
     ];
     const cut = await shown(await renderHistory(many(10), { ...options(60), maxStepRows: 7 }), 60);
     assert.deepEqual(cut.slice(1).map((line) => spaced(line.trimEnd())), [
       ':: go',
-      '✻ Thought · Step 0',
-      '▸ 2 steps ran make',
-      '✻ Thought · Step 1',
-      '▸ 2 steps ran make',
-      '✻ Thought · Step 2',
-      '▸ 2 steps ran make',
-      '✻ Thought · Step 3',
-      '… 14 more steps',
+      ...Array.from({ length: 7 }, () => '▸ 2 steps ran make'),
+      '… 6 more steps',
     ]);
     // One row over the cap: shown whole, not a lone row after a note.
-    const whole = await shown(await renderHistory(many(4), { ...options(60), maxStepRows: 7 }), 60);
+    const whole = await shown(await renderHistory(many(8), { ...options(60), maxStepRows: 7 }), 60);
     assert.equal(whole.length, 10);
     assert.ok(!whole.some((line) => line.includes('more steps')));
     // About 12 rows by default.
-    const byDefault = await shown(await renderHistory(many(10), options(60)), 60);
-    assert.equal(byDefault.at(-1), '… 8 more steps');
+    const byDefault = await shown(await renderHistory(many(20), options(60)), 60);
+    assert.equal(byDefault.at(-1), '… 16 more steps');
     assert.equal(byDefault.length, 2 + 12 + 1);
+    // Thoughts alone are counted as thoughts.
+    const thoughts = await shown(await renderHistory([turn(), ...Array.from({ length: 10 }, (_, index) => thought(2 + index, `th${index}`, `Idea ${index}`))], { ...options(60), maxStepRows: 7 }), 60);
+    assert.equal(thoughts.at(-1), '… 3 more thoughts');
   });
 
   it('fits thoughts, bundles and failed steps into narrow terminals', async () => {
@@ -169,7 +176,7 @@ describe('renderHistory', () => {
     }
   });
 
-  it('rebuilds thoughts as the live view does, a plan mid-thought and a thought resumed after a tool alike', async () => {
+  it('rebuilds thoughts as the live view does, a plan mid-thought and a thought resumed after text alike', async () => {
     const thought = (seq: number, messageId: string, text: string, replace = false): ThreadEvent =>
       ({ seq, type: 'message.chunk', turnId: 't', messageId, kind: 'thought', text, ...(replace ? { replace } : {}) });
     const events: ThreadEvent[] = [
@@ -177,14 +184,14 @@ describe('renderHistory', () => {
       thought(2, 'th1', '**Planning**\n\nFirst'),
       { seq: 3, type: 'plan.updated', turnId: 't', entries: [] },
       thought(4, 'th1', ' the plan.'),
-      { seq: 5, type: 'tool.updated', turnId: 't', tool: { id: 'a', title: 'tool a', kind: 'other', status: 'completed', locations: [], content: [] } },
-      // The same message going on after a tool: the live view shows it as a thought of its own.
+      text(5, 'm1', 'Looking.'),
+      // The same message going on after text: the live view shows it as a thought of its own.
       thought(6, 'th1', ' **Checking**\n\nIt runs.'),
       // Replayed whole: it updates that thought, not the first.
       thought(7, 'th1', '**Checking again**\n\nIt runs.', true),
     ];
     const lines = await shown(await renderHistory(events, options(60)), 60);
-    assert.deepEqual(lines.slice(1), [':: go', '✻ Thought · Planning', '✓ • tool a', '✻ Thought · Checking again']);
+    assert.deepEqual(lines.slice(1), [':: go', '✻ Thought · Planning', '✻ Thought · Checking again', '', 'Looking.']);
   });
 
   it('says so when a thread has no exchange yet', async () => {

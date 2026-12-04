@@ -43,10 +43,17 @@ const setup = async (cols: number, rows: number, options: { depth?: ColorDepth; 
   return { term, view, actions };
 };
 
-/** A thought, a bundle of two reads, an answer, and an edit on its own: four pieces, three that open and close. */
+/**
+ * A thought on its own, a bundle of two reads with thoughts before and
+ * between them, an answer, and an edit on its own: three pieces that open
+ * and close, and text between them.
+ */
 const playTurn = (view: AgentView): void => {
   view.apply(thought('th1', '**Planning the change**\n\nI should read both files first.\n\nThen edit the second.'));
+  view.apply(text('m0', 'Reading them.'));
+  view.apply(thought('th2', '**Starting with a**\n\nIt is the smaller one.'));
   view.apply(tool('r1', 'Read src/a.ts'));
+  view.apply(thought('th3', '**Then b**\n\nIt imports a.'));
   view.apply(tool('r2', 'Read src/b.ts'));
   view.apply(text('m1', 'Both read. Editing b now.'));
   view.apply(tool('e1', 'Edit src/b.ts', 'completed', 'edit', [{ type: 'diff', path: '/w/src/b.ts', oldText: 'a\nb\n', newText: 'a\nc\n' }]));
@@ -100,22 +107,41 @@ describe('AgentView: opening and closing while the turn runs', { timeout: 30_000
     playTurn(view);
     await screenHas(term, /Done editing/);
     assert.equal(count(await term.allLines(), /^▸ 2 steps/), 1);
-    assert.ok(view.liveRowCount > 10, 'the finished pieces are still in the live region');
-    assert.match(await statusLine(term), /↑↓ select · tab split · esc background · \^c stop/);
+    assert.ok(!(await term.allLines()).some((line) => /Starting with a|Then b|^\s+\d+ [-+] /.test(line)), 'the bundle\'s thoughts and the edit\'s diff are folded away');
+    assert.ok(view.liveRowCount > 6, 'the finished pieces are still in the live region');
+    assert.match(await statusLine(term), /↑↓ select · esc background · \^c stop/);
     assert.equal(count(await term.screen(), new RegExp(FOCUS_MARK)), 0, 'no focus at first');
 
-    // ↑ focuses the newest piece (the edit), then the bundle.
+    // ↑ focuses the newest piece (the edit, folded); ⏎ opens its diff, and Tab can switch its layout.
     assert.equal(key(view, 'up'), true);
     await screenHas(term, new RegExp(`^${FOCUS_MARK}✓ ~ Edited`));
+    assert.match(await statusLine(term), /⏎ open · esc deselect/);
+    key(view, 'enter');
+    await screenHas(term, /^\s+\d+ \+ c$/);
     assert.match(await statusLine(term), /⏎ close · tab split · esc deselect/);
+    key(view, 'enter');
+    await eventually(() => term.screen(), (screen) => !screen.some((line) => /^\s+\d+ [-+] /.test(line)));
+    assert.doesNotMatch(await statusLine(term), /tab split/, 'no diff on screen to switch');
+
+    // Up to the bundle.
     key(view, 'up');
     await screenHas(term, new RegExp(`^${FOCUS_MARK}▸ 2 steps`));
     assert.match(await statusLine(term), /⏎ open/);
 
-    // ⏎ unfolds it; ↓ goes to its steps; ⏎ opens a step; ← closes it, then the bundle.
+    // ⏎ unfolds it: its thoughts and steps in order; ↓ goes to the first thought, ⏎ opens its text.
     key(view, 'enter');
     await screenHas(term, new RegExp(`^${FOCUS_MARK}▾ 2 steps`));
-    assert.equal(count(await term.screen(), /◎ Read +src\/[ab]\.ts/), 2);
+    const unfolded = (await term.screen()).map((line) => line.trimEnd());
+    const order = [/^▌▾ 2 steps/, /^ +✻ Thought \w+.* · Starting with a$/, /◎ Read +src\/a\.ts/, /^ +✻ Thought \w+.* · Then b$/, /◎ Read +src\/b\.ts/];
+    const rowsAt = order.map((pattern) => unfolded.findIndex((line) => pattern.test(line)));
+    assert.ok(rowsAt.every((row, index) => row >= 0 && (index === 0 || row === rowsAt[index - 1]! + 1)), unfolded.join('\n'));
+    key(view, 'down');
+    await screenHas(term, new RegExp(`^${FOCUS_MARK} +✻ Thought \\w+.* · Starting with a`));
+    assert.match(await statusLine(term), /⏎ open/);
+    key(view, 'enter');
+    await screenHas(term, /^ +It is the smaller one\. *$/);
+    key(view, 'enter');
+    await eventually(() => term.screen(), (screen) => !screen.some((line) => /It is the smaller one/.test(line)));
     key(view, 'down');
     await screenHas(term, new RegExp(`^${FOCUS_MARK} +✓ +◎ Read +src/a\\.ts`));
     assert.doesNotMatch(await statusLine(term), /⏎/, 'a read with nothing to show does not open');
@@ -123,24 +149,59 @@ describe('AgentView: opening and closing while the turn runs', { timeout: 30_000
     key(view, 'enter');
     await new Promise((resolve) => setTimeout(resolve, 80));
     assert.equal(view.liveRowCount, rows);
+    key(view, 'down');
+    key(view, 'enter');
+    await screenHas(term, /^ +It imports a\. *$/);
     key(view, 'left');
     key(view, 'left');
     await screenHas(term, new RegExp(`^${FOCUS_MARK}▸ 2 steps`));
 
-    // The thought opens to its whole text.
+    // The thought on its own opens to its whole text.
     key(view, 'up');
     key(view, 'right');
     await screenHas(term, /^ {2}I should read both files first\.$/);
     const lines = await term.screen();
     assert.equal(lines[lines.findIndex((line) => line.includes('I should read')) + 1], '', 'paragraphs keep a blank row between them');
+  });
 
-    // A step on its own folds to its row.
-    key(view, 'down');
-    key(view, 'down');
+  it('leaves a lone tool open while it runs, and folds it to its row once done', async () => {
+    const { term, view } = await setup(100, 30);
+    view.apply(text('m0', 'Building.'));
+    view.apply(tool('b1', '`make`', 'in_progress', 'execute', [{ type: 'text', text: 'cc a.c\ncc b.c', truncated: false }]));
+    await screenHas(term, /│ cc b\.c/);
+    view.apply(tool('b1', '`make`', 'completed', 'execute', [{ type: 'text', text: 'cc a.c\ncc b.c\nld app', truncated: false }]));
+    view.apply(text('m1', 'Built.'));
+    await screenHas(term, /^Built\.$/);
+    await eventually(() => term.screen(), (screen) => !screen.some((line) => /│ cc/.test(line)));
+    const screen = await term.screen();
+    assert.ok(screen.some((line) => /^✓ \$ Ran +make +\d+\.\ds$/.test(line)), `the right edge says the time, without a second ✓:\n${screen.join('\n')}`);
+    key(view, 'up');
     key(view, 'enter');
-    await eventually(() => term.screen(), (screen) => !screen.some((line) => /^\s+\d+ [-+] /.test(line)));
-    assert.ok(!(await term.screen()).some((line) => /^\s+\d+ [-+] /.test(line)), 'the diff is gone');
-    assert.doesNotMatch(await statusLine(term), /tab split/, 'no diff on screen to switch');
+    await screenHas(term, /│ ld app/);
+    view.apply(tool('f1', '`make test`', 'failed', 'execute', [{ type: 'text', text: 'Error: 2 tests failed', truncated: false }]));
+    view.apply(text('m2', 'One failed.'));
+    view.apply(ended());
+    await view.finish();
+    const all = await term.allLines();
+    const failed = all.findIndex((line) => /^✗ \$ Ran +make test/.test(line));
+    assert.ok(failed >= 0, all.join('\n'));
+    assert.match(all[failed + 1] ?? '', /^ +Error: 2 tests failed$/, 'a failed step folded keeps its error');
+  });
+
+  it('shows a thought streaming in a running bundle live, in its place among the steps', async () => {
+    const { term, view } = await setup(100, 30, { depth: 'truecolor' });
+    view.apply(tool('r1', 'Read src/a.ts'));
+    view.apply(thought('th1', '**Weighing the options**\n\nThe first is simpler but'));
+    await screenHas(term, /▍ *$/);
+    const screen = await term.screen();
+    const header = screen.findIndex((line) => /^▾ 1 step so far/.test(line));
+    assert.ok(header >= 0, screen.join('\n'));
+    assert.match(screen[header + 1] ?? '', /✓ +◎ Read +src\/a\.ts/);
+    assert.match(screen[header + 2]?.trimEnd() ?? '', /^ +✻ Weighing the options$/);
+    assert.match(screen[header + 3]?.trimEnd() ?? '', /^ +The first is simpler but ▍$/);
+    view.apply(tool('r2', 'Read src/b.ts'));
+    view.apply(text('m1', 'Done.'));
+    await screenHas(term, /^▸ 2 steps {2}read a\.ts, b\.ts/);
   });
 
   it('commits every piece once, in the state it was left in, when the turn ends', async () => {
@@ -154,7 +215,10 @@ describe('AgentView: opening and closing while the turn runs', { timeout: 30_000
     view.apply(ended());
     await view.finish();
     const lines = await term.allLines();
-    const order = [/^✻ Thought/, /^▾ 2 steps\b/, /◎ Read +src\/a\.ts/, /◎ Read +src\/b\.ts/, /^Both read/, /^✓ ~ Edited/, /^Done editing/, /^✓ 1s · 3 tools$/];
+    const order = [
+      /^✻ Thought/, /^Reading them/, /^▾ 2 steps\b/, /^ +✻ Thought .*Starting with a/, /◎ Read +src\/a\.ts/, /^ +✻ Thought .*Then b/, /◎ Read +src\/b\.ts/,
+      /^Both read/, /^✓ ~ Edited/, /^Done editing/, /^✓ 1s · 3 tools$/,
+    ];
     for (const pattern of order) {
       assert.equal(count(lines, pattern), 1, `${pattern} once:\n${lines.join('\n')}`);
     }
@@ -167,6 +231,7 @@ describe('AgentView: opening and closing while the turn runs', { timeout: 30_000
   it('commits the oldest pieces when the turn outgrows the screen, moving the focus off them', async () => {
     const { term, view } = await setup(100, 16);
     view.apply(thought('th1', '**First idea**\n\nSomething.'));
+    view.apply(text('m0', 'Looking.'));
     view.apply(tool('r1', 'Read src/a.ts'));
     view.apply(tool('r2', 'Read src/b.ts'));
     view.apply(text('m1', 'Next.'));
@@ -190,7 +255,7 @@ describe('AgentView: opening and closing while the turn runs', { timeout: 30_000
     view.apply(ended());
     await view.finish();
     const lines = await term.allLines();
-    for (const pattern of [/✻ Thought/, /▸ 2 steps/, /^Next\.$/, /^Paragraph 0\.$/, /^Paragraph 3\.$/, /Read +src\/x3\.ts/, /^Still going\.$/]) {
+    for (const pattern of [/✻ Thought/, /^Looking\.$/, /▸ 2 steps/, /^Next\.$/, /^Paragraph 0\.$/, /^Paragraph 3\.$/, /Read +src\/x3\.ts/, /^Still going\.$/]) {
       assert.equal(count(lines, pattern), 1, `${pattern} once:\n${lines.join('\n')}`);
     }
   });

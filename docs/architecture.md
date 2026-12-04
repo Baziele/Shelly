@@ -204,16 +204,20 @@ screen (`planCommit` in `agent-view.ts`):
 - When the turn ends, or is sent to the background, every final item goes,
   as it is drawn.
 
-Consecutive tool calls are one item, a bundle (`bundle.ts`): unfolded, with
-a row per step, while any of its steps runs or another may still join it
+Everything between two pieces of answer text (tool calls and the thoughts
+between, before and after them) is one item, a bundle (`bundle.ts`):
+unfolded, with a row per step (a thought as its `✻ Thought` row, live while
+it streams), while any of its steps runs or another may still join it
 (nothing else has followed it yet), then folded, as one row that says what
-it did, with the rows of steps that failed under it. A tool call on its own
-draws as a single step with its details (output, diff) under it; a finished
+its tool calls did, with the rows of steps that failed under it. A tool call
+on its own draws as a single step, its details (output, diff) under it while
+it runs and folded away once it is done (failed: its error stays). Thoughts
+with no tool call between two pieces of text stay thought rows; a finished
 thought is one row.
 
 While a turn runs, ↑/↓ move a focus over what can be opened (`folding.ts`):
 ⏎ or → opens it, ⏎ or ← closes it; in an open bundle ↑/↓ also move through
-its steps, and ⏎ opens one step's details. Esc clears a focus before it
+its steps, and ⏎ opens one step's details (a thought's, its whole text). Esc clears a focus before it
 backgrounds the turn. The focused row is marked where it is painted (`▌`
 and a selection tint, `focus-row.ts`), never in its layout, so moving the
 focus lays nothing out again and the mark never reaches scrollback; a

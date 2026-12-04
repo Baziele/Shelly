@@ -86,15 +86,15 @@ describe('UI demo in a real terminal', { timeout: 120_000 }, () => {
     const lines = contentLines(run);
     assert.equal(lines[0], '~/acme-web $ :: run the tests and fix what fails');
     assert.ok(!lines.some((line) => line.includes('▍')), 'no live thought left behind');
+    // The thought before the first command is in that command's bundle; the one before the answer text is on its own.
     const thoughts = lines.filter((line) => line.startsWith('✻'));
-    assert.equal(thoughts.length, 2, lines.join('\n'));
-    assert.match(thoughts[0]!, /^✻ Thought (?:briefly|for \d+s) · Planning the fix$/);
-    assert.match(thoughts[1]!, /^✻ Thought (?:briefly|for \d+s) · Deciding on the fix$/);
+    assert.equal(thoughts.length, 1, lines.join('\n'));
+    assert.match(thoughts[0]!, /^✻ Thought (?:briefly|for \d+s) · Deciding on the fix$/);
     const order = [
-      thoughts[0]!,
-      /^✗ \$ Ran {6}pnpm test +\d+\.\ds$/,
+      /^▸ 1 step {2}ran pnpm · 1 failed +\d+\.\ds$/,
+      /^ {3}✗ {2}\$ Ran {6}pnpm test +\d+\.\ds$/,
       /^▸ 3 steps {2}read Profile\.tsx, profile\.test\.ts · searched "fetchUser\(" +\d+\.\ds$/,
-      thoughts[1]!,
+      thoughts[0]!,
       /^✓ ~ Edited {3}src\/pages\/Profile\.tsx +\+4 −1$/,
       /^▸ 4 steps {2}ran ls, pnpm · wrote NotFound\.tsx · edited profile\.test\.ts +\+24 −2 {3}\d+\.\ds$/,
       /^✓ 21s · 9 tools$/,
@@ -159,7 +159,7 @@ describe('UI demo in a real terminal', { timeout: 120_000 }, () => {
     const run = await runDemo('history', { cols: 80, rows: 30 });
     const lines = contentLines(run);
     assert.match(lines[1]!, /^── “why does the dev server start on 3001” · claude · 2h ago ─+$/);
-    assert.equal(lines[3], '✻ Thought · Checking the Vite config');
+    assert.match(lines[3]!, /^▸ 3 steps {2}read vite\.config\.ts · ran lsof · edited vite\.config\.ts +\+1 −1$/);
     assert.match(lines.at(-3)!, /^… \(\d+ more lines\)$/);
   });
 
