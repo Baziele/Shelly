@@ -31,6 +31,9 @@ export const ansi = {
   beginSynchronizedUpdate: `${CSI}?2026h`,
   endSynchronizedUpdate: `${CSI}?2026l`,
   requestCursorPosition: `${CSI}6n`,
+  /** Mouse reporting: presses and releases (1000), as SGR reports (1006), which every terminal Shelly targets sends. */
+  mouseOn: `${CSI}?1000h${CSI}?1006h`,
+  mouseOff: `${CSI}?1006l${CSI}?1000l`,
   /** DECXCPR: answered as CSI ? row ; col R, which no key sends (see cursor-report.ts). */
   requestDecCursorPosition: `${CSI}?6n`,
 } as const;
