@@ -595,16 +595,25 @@ export const svgToPng = async (svg: string, width: number, height: number, scale
       // A page exactly the SVG's size, with nothing around it.
       const page = join(dir, 'screen.html');
       writeFileSync(page, `<!doctype html><html><body style="margin:0;background:#000">${svg.replace(/^<\?xml[^>]*>/, '')}</body></html>`);
-      try {
-        await run(findChrome()!, [
-          '--headless', '--disable-gpu', '--hide-scrollbars', '--no-sandbox', `--force-device-scale-factor=${scale}`,
-          `--window-size=${width},${height}`, `--screenshot=${target}`, `file://${page}`,
-        ], { timeout: 30_000 });
-      } catch (error) {
-        // Chrome sometimes fails on its way out ("Teardown watchdog expired") after writing the
-        // screenshot: a whole PNG is still the answer.
-        if (!wholePng(target, outWidth, outHeight)) {
-          throw error;
+      // A fresh profile per try, no first-run work, and no /dev/shm (small on CI runners, where Chrome
+      // can hang at start). A start that hangs anyway gets one more try.
+      for (let attempt = 1; ; attempt++) {
+        try {
+          await run(findChrome()!, [
+            '--headless', '--disable-gpu', '--hide-scrollbars', '--no-sandbox', '--no-first-run', '--disable-dev-shm-usage',
+            `--user-data-dir=${join(dir, `profile-${attempt}`)}`, `--force-device-scale-factor=${scale}`,
+            `--window-size=${width},${height}`, `--screenshot=${target}`, `file://${page}`,
+          ], { timeout: 20_000 });
+          break;
+        } catch (error) {
+          // Chrome sometimes fails on its way out ("Teardown watchdog expired") after writing the
+          // screenshot: a whole PNG is still the answer.
+          if (wholePng(target, outWidth, outHeight)) {
+            break;
+          }
+          if (attempt >= 2) {
+            throw error;
+          }
         }
       }
       return encodePng(cropImage(decodePng(readFileSync(target)), outWidth, outHeight));
