@@ -96,7 +96,7 @@ describe('Shelly in a real terminal', { timeout: 90_000 }, () => {
     } finally {
       await shelly?.close();
       shelly = undefined;
-      rmSync(home, { recursive: true, force: true });
+      rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   });
 

@@ -64,7 +64,7 @@ export const fakeAgentConfig = (scenario = E2E_SCENARIO, promptLog?: string): Re
 export const scenarioOptions = (options: DriverOptions = {}): DriverOptions => {
   const bin = mkdtempSync(join(tmpdir(), 'shelly-bin-'));
   writeFakeClaude(bin);
-  process.once('exit', () => rmSync(bin, { recursive: true, force: true }));
+  process.once('exit', () => rmSync(bin, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   return {
     ...options,
     config: { ...fakeAgentConfig(), ...options.config },
@@ -109,7 +109,7 @@ export const startStack = async (options: StackOptions = {}): Promise<Stack> => 
     driver = await ScenarioDriver.start({ ...options, env });
   } catch (error) {
     await stopDaemonIn(shellyHome);
-    rmSync(shellyHome, { recursive: true, force: true });
+    rmSync(shellyHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     throw error;
   }
   let stopped = false;
@@ -127,7 +127,7 @@ export const startStack = async (options: StackOptions = {}): Promise<Stack> => 
       stopped = true;
       // Stops the daemon too.
       await driver.close();
-      rmSync(shellyHome, { recursive: true, force: true });
+      rmSync(shellyHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     },
   };
 };

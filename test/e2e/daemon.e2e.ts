@@ -127,7 +127,7 @@ afterEach(async () => {
 
 after(() => {
   for (const home of homes) {
-    rmSync(home, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 

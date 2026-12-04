@@ -77,7 +77,7 @@ for (const shell of shells) {
       await shelly?.close();
       shelly = undefined;
       if (home) {
-        rmSync(home, { recursive: true, force: true });
+        rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
       }
     });
 

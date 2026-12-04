@@ -217,7 +217,7 @@ for (const shell of shells) {
       shelly = undefined;
       for (const dir of [home, temp]) {
         if (dir) {
-          rmSync(dir, { recursive: true, force: true });
+          rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
         }
       }
     });

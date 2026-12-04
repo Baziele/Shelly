@@ -16,7 +16,8 @@ describe('the hint with a cold daemon', { timeout: 60_000 }, () => {
   // Short: the daemon's socket path under it must fit in 104 bytes.
   const shellyHome = mkdtempSync(join(tmpdir(), 'sh-'));
   writeFileSync(join(shellyHome, 'config.json'), JSON.stringify(fakeAgentConfig()));
-  after(() => rmSync(shellyHome, { recursive: true, force: true }));
+  // The daemon can still be writing under it as the suite ends: retry, as the other suites do.
+  after(() => rmSync(shellyHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
 
   const firstFrame = async (driver: ScenarioDriver): Promise<string> => {
     await driver.type('::');
