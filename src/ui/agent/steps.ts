@@ -1,5 +1,6 @@
 import * as nodePath from 'node:path';
 import type { ToolCall, ToolContent } from '../../protocol/schema.js';
+import type { ColorDepth } from '../../render/sgr.js';
 import { displayWidth } from '../../render/text-width.js';
 import type { Tone } from '../theme.js';
 import { highlightCodeLine, languageForPath } from './code-highlight.js';
@@ -22,7 +23,7 @@ import { toolDuration, type ToolBlock } from './turn-model.js';
 /*
  * A tool call as a step: one row that says what it did, in words.
  *
- *   ✓ $ Ran      pnpm test --filter profile                 ✓ 0.4s
+ *   ✓ $ Ran      pnpm test --filter profile                   0.4s
  *   ✓ ◎ Read     src/pages/Profile.tsx                     38 lines
  *   ✓ ~ Edited   src/pages/Profile.tsx                        +4 −1
  *
@@ -354,7 +355,7 @@ const PERMISSION_NOTE = {
 } as const;
 
 /**
- * What a step came to, for the right edge: `+5 −2`, `38 lines`, `4 matches`, `✓ 0.4s`.
+ * What a step came to, for the right edge: `+5 −2`, `38 lines`, `4 matches`, `0.4s`.
  * `now` undefined: no times are known, and none is shown.
  */
 export const stepMeta = (block: ToolBlock, info: StepInfo, now: number | undefined): Segment[] => {
@@ -386,9 +387,6 @@ export const stepMeta = (block: ToolBlock, info: StepInfo, now: number | undefin
     case 'search':
       meta = info.count !== undefined ? [seg(`${info.count} ${info.count === 1 ? 'match' : 'matches'}`, 'muted')] : [];
       break;
-    case 'execute':
-      meta = status === 'pending' || time === undefined ? [] : [seg(status === 'completed' ? `✓ ${time}` : time, 'muted')];
-      break;
     default:
       meta = status === 'pending' || time === undefined ? [] : [seg(time, 'muted')];
   }
@@ -414,6 +412,9 @@ export interface StepContext extends FormatContext {
   readonly now: number;
   /** No times are known (history: stored events carry none): steps and bundles show none. */
   readonly untimed?: boolean;
+  /** The spinner tick, for a thought streaming in a bundle (its headline shimmers). */
+  readonly tick?: number;
+  readonly colorDepth?: ColorDepth;
 }
 
 /** The body of a step's row (status, glyph, verb, target), and its meta, for laying out. */
@@ -451,6 +452,18 @@ export const formatStep = (block: ToolBlock, context: StepContext): Line[] => [
   formatStepRow(block, context),
   ...formatTool(block.tool, context, { stopped: block.stopped, permission: block.permission }).slice(1),
 ];
+
+/**
+ * A step on its own, folded (it is done): its row, and for a failed one
+ * its error under it, as a folded bundle shows its failed steps.
+ */
+export const foldedStep = (block: ToolBlock, context: StepContext): Line[] => {
+  const info = stepInfo(block, context);
+  const error = block.tool.status === 'failed' && !rejected(block) && info.error
+    ? [fitLine([seg('    '), seg(info.error, 'error')], context.width)]
+    : [];
+  return [formatStepRow(block, context), ...error];
+};
 
 /** A row on the deeper panel under a step: what it produces, or its error. */
 export const deepRow = (content: Line, width: number): Line => onBackground(padLine(content, width), STEP.panelDeep);

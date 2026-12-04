@@ -51,6 +51,8 @@ export interface ThoughtBlock {
   readonly key: string;
   readonly messageId: string;
   text: string;
+  /** When its first chunk came. */
+  readonly startedAt: number;
   /** From its first chunk to when it became final; set once final. */
   durationMs: number | undefined;
   final: boolean;
@@ -84,20 +86,37 @@ export type Block = MessageBlock | ToolBlock | ThoughtBlock | LineBlock;
 
 export type PermissionRequest = ThreadEventOf<'permission.requested'>;
 
+/** What a bundle lists: its tool calls and the thoughts between them, in order. */
+export type StepBlock = ToolBlock | ThoughtBlock;
+
 /**
  * What the view draws as one piece: a block on its own, or a run of
- * consecutive tool blocks (`tools`). A run of several tools is a bundle;
- * a run of one draws as a single step. A run is `closed` once no tool can
- * join it: something else follows it, or the turn is over. Items cover
- * `[start, end)` of the blocks.
+ * tool calls and thoughts with at least one tool call in it (`steps`; its
+ * tool calls are `tools`). Everything between two pieces of answer text is
+ * one run: thoughts do not end one. A run of thoughts alone is a block per
+ * thought. A run with more than one step is a bundle; a lone tool call
+ * draws as a single step. A run is `closed` once nothing can join it:
+ * something else follows it, or the turn is over. Its key is its first
+ * block's, so it keeps it as it grows. Items cover `[start, end)` of the
+ * blocks.
  */
 export type Item =
   | { readonly kind: 'block'; readonly key: string; readonly block: Exclude<Block, ToolBlock>; readonly start: number; readonly end: number }
-  | { readonly kind: 'tools'; readonly key: string; readonly tools: readonly ToolBlock[]; readonly closed: boolean; readonly start: number; readonly end: number };
+  | {
+    readonly kind: 'tools';
+    readonly key: string;
+    readonly steps: readonly StepBlock[];
+    readonly tools: readonly ToolBlock[];
+    readonly closed: boolean;
+    readonly start: number;
+    readonly end: number;
+  };
 
-/** Whether an item can go to scrollback: a run of tools only once it is closed and all of it is final. */
+/** Whether an item can go to scrollback: a run only once it is closed and all of it is final. */
 export const isItemFinal = (item: Item): boolean =>
-  item.kind === 'block' ? item.block.final : item.closed && item.tools.every((tool) => tool.final);
+  item.kind === 'block' ? item.block.final : item.closed && item.steps.every((step) => step.final);
+
+const isStep = (block: Block | undefined): block is StepBlock => block?.kind === 'tool' || block?.kind === 'thought';
 
 export type Phase =
   | { readonly type: 'starting' }
@@ -171,20 +190,57 @@ export class TurnModel {
     let index = this.committed;
     while (index < this.blocks.length) {
       const block = this.blocks[index]!;
-      if (block.kind !== 'tool') {
+      if (!isStep(block)) {
         items.push({ kind: 'block', key: block.key, block, start: index, end: index + 1 });
         index++;
         continue;
       }
       const start = index;
-      const tools: ToolBlock[] = [];
-      while (index < this.blocks.length && this.blocks[index]!.kind === 'tool') {
-        tools.push(this.blocks[index] as ToolBlock);
+      while (index < this.blocks.length && isStep(this.blocks[index])) {
         index++;
       }
-      items.push({ kind: 'tools', key: block.key, tools, closed: index < this.blocks.length || this.settled, start, end: index });
+      const steps = this.blocks.slice(start, index) as StepBlock[];
+      const tools = steps.filter((step): step is ToolBlock => step.kind === 'tool');
+      if (tools.length === 0) {
+        // Thoughts alone: each its own row.
+        steps.forEach((thought, offset) => {
+          items.push({ kind: 'block', key: thought.key, block: thought as ThoughtBlock, start: start + offset, end: start + offset + 1 });
+        });
+        continue;
+      }
+      items.push({ kind: 'tools', key: block.key, steps, tools, closed: index < this.blocks.length || this.settled, start, end: index });
     }
     return items;
+  }
+
+  /** Whether a gap row separates `item` from what is drawn above it (see hasGapBefore). */
+  gapBefore(item: Item): boolean {
+    const head = item.kind === 'block' ? item.block : item.tools[0]!;
+    return hasGapBefore(this.shownAs(item.start - 1), head);
+  }
+
+  /**
+   * The block at `index` as it was drawn, for the gap after it: a thought in
+   * a run with a tool call was a row of its bundle, so it counts as a tool.
+   * Scrollback never changes, so a run in it is looked at only up to `committed`.
+   */
+  private shownAs(index: number): Block | undefined {
+    const block = this.blocks[index];
+    if (block?.kind !== 'thought') {
+      return block;
+    }
+    const limit = index < this.committed ? this.committed : this.blocks.length;
+    for (let at = index - 1; at >= 0 && isStep(this.blocks[at]); at--) {
+      if (this.blocks[at]!.kind === 'tool') {
+        return this.blocks[at];
+      }
+    }
+    for (let at = index + 1; at < limit && isStep(this.blocks[at]); at++) {
+      if (this.blocks[at]!.kind === 'tool') {
+        return this.blocks[at];
+      }
+    }
+    return block;
   }
 
   get phase(): Phase {
@@ -339,7 +395,9 @@ export class TurnModel {
       return;
     }
     this.finalizeMessages();
-    thought.block = { kind: 'thought', key: this.key(), messageId: thought.messageId, text: thought.text, durationMs: undefined, final: false, version: 0 };
+    thought.block = {
+      kind: 'thought', key: this.key(), messageId: thought.messageId, text: thought.text, startedAt: thought.startedAt, durationMs: undefined, final: false, version: 0,
+    };
     this.blocks.push(thought.block);
   }
 
@@ -511,6 +569,13 @@ const isToolDone = (tool: ToolCall): boolean => tool.status === 'completed' || t
 
 /** When a tool started: when it began running, or when it was first seen if it never showed as running. */
 export const toolStart = (block: ToolBlock): number => block.runningAt ?? block.seenAt;
+
+/** When a step started: a tool call when it ran (see toolStart), a thought at its first chunk. */
+export const stepStart = (step: StepBlock): number => (step.kind === 'tool' ? toolStart(step) : step.startedAt);
+
+/** When a step ended, or `now` while it goes on. */
+export const stepEnd = (step: StepBlock, now: number): number =>
+  step.kind === 'tool' ? step.endedAt ?? now : step.durationMs === undefined ? now : step.startedAt + step.durationMs;
 
 /** How long a tool ran (so far, while it runs). */
 export const toolDuration = (block: ToolBlock, now: number): number =>

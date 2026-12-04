@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
-import { loadFixture } from '../../../test/fixtures/thread-events/load.js';
+import { loadFixture, timeline } from '../../../test/fixtures/thread-events/load.js';
 import { EmulatedTerminal } from '../../../test/support/emulated-terminal.js';
 import { eventually } from '../../../test/support/eventually.js';
 import { playFixture } from '../../../test/support/play.js';
@@ -82,12 +82,12 @@ describe('AgentView', { timeout: 30_000 }, () => {
     const { term } = await play('tool-heavy', 100, 30);
     const lines = await term.allLines();
     const expected = [
-      /^✗ \$ Ran {6}pnpm test +\d+\.\ds$/,
-      /^ {2}│ → TypeError: Cannot read properties of undefined/,
+      /^▸ 1 step {2}ran pnpm · 1 failed +\d+\.\ds$/,
+      /^ {3}✗ {2}\$ Ran {6}pnpm test +\d+\.\ds/,
+      /^ {6}❯ src\/profile\/profile\.test\.ts \(4 tests \| 1 failed\)/,
       /^▸ 3 steps {2}read Profile\.tsx, profile\.test\.ts · searched "fetchUser\(" +\d+\.\ds$/,
       /^· Context compacted: 48k tokens → 12k$/,
       /^✓ ~ Edited {3}src\/pages\/Profile\.tsx +\+4 −1$/,
-      /^ {2}41 \+ {5}return <NotFound id=\{id\} \/>;/,
       /^▸ 4 steps {2}ran ls, pnpm · wrote NotFound\.tsx · edited profile\.test\.ts +\+24 −2 {3}\d+\.\ds$/,
       /^! Settings\.tsx also calls fetchUser\(\) without a check; not changed\.$/,
       /^✓ 21s · 9 tools$/,
@@ -95,6 +95,8 @@ describe('AgentView', { timeout: 30_000 }, () => {
     const positions = expected.map((pattern) => lines.findIndex((line) => pattern.test(line)));
     assert.ok(positions.every((position) => position >= 0), `missing rows:\n${lines.join('\n')}`);
     assert.ok(!lines.some((line) => /name: 'Ada'|Nobody has the id/.test(line)), `a folded bundle's edits reached scrollback:\n${lines.join('\n')}`);
+    assert.ok(!lines.some((line) => /return <NotFound id=\{id\} \/>|TypeError: Cannot read/.test(line)), `a finished step's details reached scrollback:\n${lines.join('\n')}`);
+    assert.ok(!lines.some((line) => /Planning the fix/.test(line)), `a thought in a bundle reached scrollback on its own:\n${lines.join('\n')}`);
     assert.deepEqual(positions, [...positions].sort((a, b) => a - b), 'rows are in event order');
     assert.equal(lines[0], `${ECHO}run the tests and fix what fails`, 'the echoed request is untouched');
     assert.ok(!lines.some((line) => /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/.test(line)), 'no spinner is left behind');
@@ -119,12 +121,11 @@ describe('AgentView', { timeout: 30_000 }, () => {
     assert.ok(!/\u001b\[(?:\d+;)*(?:4[0-7]|10[0-7])[;m]/.test(sixteen.term.output()), 'a diff tint was painted as a base colour');
   });
 
-  it('commits each finished thought as one row, in order with tools and text', async () => {
+  it('commits each finished thought outside a bundle as one row, in order with tools and text', async () => {
     const { term } = await play('tool-heavy', 100, 30);
     const lines = await term.allLines();
     const rows = [
-      /^✻ Thought (?:briefly|for \d+s) · Planning the fix$/,
-      /^✗ \$ Ran {6}pnpm test +\d+\.\ds$/,
+      /^▸ 1 step {2}ran pnpm/,
       /^One test fails/,
       /^· Context compacted/,
       /^✻ Thought (?:briefly|for \d+s) · Deciding on the fix$/,
@@ -133,7 +134,7 @@ describe('AgentView', { timeout: 30_000 }, () => {
     const positions = rows.map((pattern) => lines.findIndex((line) => pattern.test(line)));
     assert.ok(positions.every((position) => position >= 0), `missing rows:\n${lines.join('\n')}`);
     assert.deepEqual(positions, [...positions].sort((a, b) => a - b), 'rows are in event order');
-    assert.equal(lines.filter((line) => line.startsWith('✻')).length, 2, 'one row per thought; the blank one left nothing');
+    assert.equal(lines.filter((line) => line.startsWith('✻')).length, 1, 'one row per thought, the one before a tool in its bundle; the blank one left nothing');
     assert.ok(!lines.some((line) => line.includes('▍')), 'no live thought is left behind');
   });
 
@@ -162,16 +163,29 @@ describe('AgentView', { timeout: 30_000 }, () => {
   });
 
   it('tints diffs at 256 colours, in the layout asked for', async () => {
-    const { term } = await play('tool-heavy', 100, 30, 'ansi256');
-    assert.match(term.output(), /\u001b\[[0-9;]*48;5;\d+m/, 'a tinted row');
-    const lines = await term.allLines();
-    const unified = lines.find((line) => line.includes('return <ProfileCard user={user} />'));
-    assert.match(unified ?? '', /^ {2}40 - {3}return <ProfileCard/, lines.join('\n'));
+    /** The fixture's turn up to its edit on its own, done: the edit shows its diff until the turn moves on. */
+    const untilEdit = async (diffLayout?: DiffLayoutSetting) => {
+      const fixture = loadFixture('tool-heavy');
+      const context = await setup(100, 30, fixture.prompt, 'ansi256', diffLayout);
+      for (const action of timeline(fixture, { speed: 1 })) {
+        if (action.type !== 'event') {
+          continue;
+        }
+        context.view.apply(action.event);
+        if (action.event.type === 'tool.updated' && action.event.tool.id === 'tc5' && action.event.tool.status === 'completed') {
+          break;
+        }
+      }
+      const row = (lines: string[]) => lines.find((line) => line.includes('return <ProfileCard user={user} />'));
+      const lines = await eventually(() => context.term.screen(), (screen) => row(screen) !== undefined);
+      return { ...context, row: row(lines), lines };
+    };
+    const unified = await untilEdit();
+    assert.match(unified.term.output(), /\u001b\[[0-9;]*48;5;\d+m/, 'a tinted row');
+    assert.match(unified.row ?? '', /^ {2}40 - {3}return <ProfileCard/, unified.lines.join('\n'));
     current?.destroy();
-    const split = await play('tool-heavy', 100, 30, 'ansi256', 25, 'split');
-    const splitLines = await split.term.allLines();
-    const row = splitLines.find((line) => line.includes('return <ProfileCard user={user} />'));
-    assert.match(row ?? '', /^ {3}40 - +return <ProfileCard user=\{user\} \/>; +│ 43 \+ +return <ProfileCard user=\{user\} showEmai/, splitLines.join('\n'));
+    const split = await untilEdit('split');
+    assert.match(split.row ?? '', /^ {3}40 - +return <ProfileCard user=\{user\} \/>; +│ 43 \+ +return <ProfileCard user=\{user\} showEmai/, split.lines.join('\n'));
   });
 
   it('draws a live edit again when Tab switches the layout', async () => {

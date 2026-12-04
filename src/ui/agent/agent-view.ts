@@ -31,8 +31,8 @@ import { Bundle } from './bundle.js';
 import { Folding, type FoldableItem, type FoldTarget } from './folding.js';
 import { markFocusedRow } from './focus-row.js';
 import { MOUSE_OFF, MOUSE_ON, takeMouseReports, isLeftPress } from './mouse.js';
-import { formatStep, isRunning } from './steps.js';
-import { hasGapBefore, isItemFinal, TurnModel, type Block, type Item, type LineBlock, type Phase, type PermissionRequest, type ToolBlock } from './turn-model.js';
+import { foldedStep, formatStep, isRunning } from './steps.js';
+import { isItemFinal, TurnModel, type Item, type LineBlock, type Phase, type PermissionRequest, type StepBlock } from './turn-model.js';
 
 /**
  * The host terminal as the agent view uses it: its size, and output. It is
@@ -541,7 +541,7 @@ export class AgentView {
       return true;
     }
     const item = this.model.items().find((candidate) => candidate.key === focus.key);
-    const step = item?.kind === 'tools' ? item.tools[focus.step] : undefined;
+    const step = item?.kind === 'tools' ? item.steps[focus.step] : undefined;
     return step !== undefined && (this.folding.openStep(focus.key) === focus.step || hasDetails(step));
   }
 
@@ -560,18 +560,18 @@ export class AgentView {
 
   /** An edit's diff is in the live region, where switching the diff layout redraws it. */
   private editOnScreen(): boolean {
-    const isEdit = (step: ToolBlock | undefined): boolean =>
-      step?.tool.content.some((content) => content.type === 'diff' && content.oldText !== null) ?? false;
+    const isEdit = (step: StepBlock | undefined): boolean =>
+      step?.kind === 'tool' && step.tool.content.some((content) => content.type === 'diff' && content.oldText !== null);
     return this.model.items().some((item) => {
       if (item.kind !== 'tools' || !this.isOpen(item, isItemFinal(item))) {
         return false;
       }
-      // A tool on its own shows its diff; a bundle only that of the step opened.
-      if (item.tools.length === 1) {
+      // A tool on its own shows its diff while open; a bundle only that of the step opened.
+      if (isLoneTool(item)) {
         return isEdit(item.tools[0]);
       }
       const step = this.folding.openStep(item.key);
-      return step !== undefined && isEdit(item.tools[step]);
+      return step !== undefined && isEdit(item.steps[step]);
     });
   }
 
@@ -937,7 +937,6 @@ export class AgentView {
   /** Bring the OpenTUI tree up to date with the model. */
   private sync(): void {
     const context = this.formatContext();
-    const { blocks } = this.model;
     const liveKeys = new Set<string>();
 
     this.model.items().forEach((item, position) => {
@@ -951,7 +950,7 @@ export class AgentView {
       if (this.blocksBox.getChildren()[position] !== view.root) {
         this.blocksBox.add(view.root, position);
       }
-      this.updateView(view, item, blocks[item.start - 1], context);
+      this.updateView(view, item, this.model.gapBefore(item), context);
     });
 
     for (const [key, view] of this.views) {
@@ -979,8 +978,7 @@ export class AgentView {
     return { ...base, kind: 'text', root, text };
   }
 
-  private updateView(view: BlockView, item: Item, previous: Block | undefined, context: FormatContext): void {
-    const gap = hasGapBefore(previous, item.kind === 'block' ? item.block : item.tools[0]!);
+  private updateView(view: BlockView, item: Item, gap: boolean, context: FormatContext): void {
     const version = itemVersion(item);
     const final = isItemFinal(item);
     if (view.kind === 'message' && item.kind === 'block' && item.block.kind === 'message') {
@@ -992,9 +990,9 @@ export class AgentView {
       view.root.marginTop = gap ? 1 : 0;
       // A running step's spinner and time move on every frame; so does a running bundle's time, and a live thought.
       const animated = item.kind === 'tools'
-        ? (item.tools.length === 1
+        ? (isLoneTool(item)
           ? item.tools[0]!.tool.status === 'in_progress' && !item.tools[0]!.stopped
-          : !final && item.tools.some(isRunning))
+          : !final && item.steps.some((step) => (step.kind === 'tool' ? isRunning(step) : !step.final)))
         : item.block.kind === 'thought' && !item.block.final;
       const spinnerChanged = animated && view.syncedSpinner !== context.spinner;
       const fold = this.foldKey(item, final);
@@ -1292,13 +1290,13 @@ export class AgentView {
   /** How `item` is open or closed now, as a key that changes when its rows would. */
   private foldKey(item: Item, final: boolean): string {
     const open = this.isOpen(item, final);
-    return item.kind === 'tools' && item.tools.length > 1 && open ? `open:${this.folding.openStep(item.key) ?? ''}` : String(open);
+    return item.kind === 'tools' && !isLoneTool(item) && open ? `open:${this.folding.openStep(item.key) ?? ''}` : String(open);
   }
 
   /**
    * A piece's rows, open or closed as the user left it: a tool on its own
-   * as a step, with its details unless closed; a bundle unfolded while it
-   * runs and folded once it is done, unless opened or closed; a finished
+   * as a step, with its details while it runs and as a row once done; a
+   * bundle unfolded while it runs and folded once it is done; a finished
    * thought as one row, or opened, all of its text. Also what can be opened
    * and closed about it, and a bundle's rows of its steps.
    */
@@ -1323,15 +1321,17 @@ export class AgentView {
           return { lines: [], fold: undefined, stepRows: [] };
       }
     }
-    const stepContext = { ...context, now: this.now() };
-    if (item.tools.length === 1) {
-      const lines = formatStep(item.tools[0]!, stepContext);
-      // Only a step with details (output, a diff, an error) opens and closes.
+    const now = this.now();
+    const stepContext = { ...context, now, tick: Math.floor(now / SPINNER_INTERVAL_MS), colorDepth: this.colorDepth };
+    if (isLoneTool(item)) {
+      const step = item.tools[0]!;
+      const lines = formatStep(step, stepContext);
+      // Only a step with details (output, a diff, an error) opens and closes; closed, a failed one keeps its error.
       return lines.length > 1
-        ? { lines: open ? lines : lines.slice(0, 1), fold: foldable(), stepRows: [] }
+        ? { lines: open ? lines : foldedStep(step, stepContext), fold: foldable(), stepRows: [] }
         : { lines, fold: undefined, stepRows: [] };
     }
-    const bundle = new Bundle(item.tools, !final);
+    const bundle = new Bundle(item.steps, !final);
     const fold = foldable(bundle.shownSteps);
     if (!open) {
       return { lines: bundle.folded(stepContext), fold, stepRows: [] };
@@ -1409,8 +1409,14 @@ export class AgentView {
   }
 }
 
-/** Whether a step has details to show under it (as formatTool draws them): a diff, a command's output, an error. */
-const hasDetails = (step: ToolBlock): boolean => {
+/**
+ * Whether a step has details to show under it: a tool call's as formatTool
+ * draws them (a diff, a command's output, an error), a finished thought's text.
+ */
+const hasDetails = (step: StepBlock): boolean => {
+  if (step.kind === 'thought') {
+    return step.final;
+  }
   const { tool } = step;
   if (tool.content.some((content) => content.type === 'diff')) {
     return true;
@@ -1423,15 +1429,19 @@ const hasDetails = (step: ToolBlock): boolean => {
 };
 
 /**
- * How a piece shows when the user has not opened or closed it: a running
- * bundle and a step's details open, a finished bundle and a thought closed.
+ * How a piece shows when the user has not opened or closed it: a bundle
+ * and a lone step open while they run (or another step may join them),
+ * closed once done; a thought closed.
  */
 const openByDefault = (item: Item, final: boolean): boolean =>
-  item.kind === 'tools' ? item.tools.length === 1 || !final : false;
+  item.kind === 'tools' ? !final : false;
+
+/** A run of one tool call and nothing else: drawn as a step, not a bundle. */
+const isLoneTool = (item: Item & { readonly kind: 'tools' }): boolean => item.steps.length === 1;
 
 /** Changes whenever anything in the piece does: block versions only grow, and a run only gains blocks. */
 const itemVersion = (item: Item): number =>
-  item.kind === 'block' ? item.block.version : item.tools.reduce((sum, tool) => sum + tool.version + 1, 0);
+  item.kind === 'block' ? item.block.version : item.steps.reduce((sum, step) => sum + step.version + 1, 0);
 
 const firstOption = (request: PermissionRequest, type: 'allow' | 'reject') =>
   request.options.find((option) => option.kind.startsWith(type));

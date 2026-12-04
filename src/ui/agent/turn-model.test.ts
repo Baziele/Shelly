@@ -70,6 +70,47 @@ describe('TurnModel', () => {
     assert.equal(model.stablePrefixEnd, model.blocks.length, 'the end of the turn closes the last run');
   });
 
+  it('makes everything between two pieces of answer text one run: thoughts do not end it', () => {
+    let now = 0;
+    const model = new TurnModel({ now: () => now });
+    const shape = () => model.items().map((item) => (item.kind === 'tools'
+      ? `run:${item.steps.map((step) => (step.kind === 'tool' ? step.tool.id : 'th')).join(',')}:${item.closed ? 'closed' : 'open'}`
+      : item.block.kind));
+    model.apply(text('m0', 'Looking.'));
+    model.apply(text('th1', 'First the listing.', 'thought'));
+    assert.deepEqual(shape(), ['message', 'thought'], 'a thought alone is a thought');
+    const firstKey = model.items()[1]!.key;
+    now = 1000;
+    model.apply(tool('a', 'completed'));
+    assert.deepEqual(shape(), ['message', 'run:th,a:open'], 'the thought before the first tool is in the run');
+    assert.equal(model.items()[1]!.key, firstKey, 'the run keeps its first block\'s key');
+    model.apply(text('th2', 'Then the tests.', 'thought'));
+    model.apply(tool('b', 'in_progress'));
+    model.apply(text('th3', 'Hmm, that took a while.', 'thought'));
+    model.apply(tool('b', 'completed'));
+    model.apply(tool('c', 'completed'));
+    model.apply(text('th4', 'All done.', 'thought'));
+    assert.deepEqual(shape(), ['message', 'run:th,a,th,b,th,c,th:open']);
+    assert.equal(model.items()[1]!.key, firstKey);
+    assert.equal(model.stablePrefixEnd, 1, 'a thought still streaming keeps the run open');
+    model.apply(text('m1', 'Fixed.'));
+    assert.deepEqual(shape(), ['message', 'run:th,a,th,b,th,c,th:closed', 'message'], 'the thought before the answer is in the run');
+    const run = model.items()[1]!;
+    assert.ok(run.kind === 'tools');
+    assert.deepEqual(run.tools.map((block) => block.tool.id), ['a', 'b', 'c']);
+    assert.equal(model.stablePrefixEnd, 8);
+  });
+
+  it('keeps a run of thoughts alone as thoughts', () => {
+    const model = new TurnModel();
+    model.apply(text('th1', 'One.', 'thought'));
+    model.apply(text('th2', 'Two.', 'thought'));
+    model.apply(text('m1', 'Answer.'));
+    model.apply(text('th3', 'Three.', 'thought'));
+    model.apply(end());
+    assert.deepEqual(model.items().map((item) => (item.kind === 'block' ? item.block.kind : 'run')), ['thought', 'thought', 'message', 'thought', 'line']);
+  });
+
   it('closes the last run when what is on screen is settled without an end', () => {
     const model = new TurnModel();
     model.apply(tool('a', 'completed'));
@@ -340,6 +381,17 @@ describe('hasGapBefore', () => {
     model.apply(end());
     const gaps = model.blocks.map((block, index) => hasGapBefore(model.blocks[index - 1], block));
     assert.deepEqual(gaps, [false, true, false, true, true]);
+  });
+
+  it('draws a run with its thoughts as one piece, set apart only as a tool row is', () => {
+    const model = new TurnModel();
+    model.apply(text('m1', 'Hi'));
+    model.apply(text('th1', 'Hmm.', 'thought'));
+    model.apply(tool('a', 'completed'));
+    model.apply(text('th2', 'Right.', 'thought'));
+    model.apply(ev<'notice'>({ type: 'notice', turnId: 't', level: 'info', text: 'Saved.' }));
+    model.apply(text('m2', 'Done'));
+    assert.deepEqual(model.items().map((item) => model.gapBefore(item)), [false, true, false, true]);
   });
 
   it('sets thoughts apart from what is around them', () => {

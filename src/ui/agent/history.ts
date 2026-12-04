@@ -7,7 +7,7 @@ import { formatSummary, relativeTime, UNKNOWN_AGENT } from './format.js';
 import { fitLine, oneLine, seg, type Line } from './lines.js';
 import { lineToPaintRow } from './paint-line.js';
 import { layoutMarkdown, rowsToText } from './static-render.js';
-import { formatStepRow, type StepContext } from './steps.js';
+import { foldedStep, type StepContext } from './steps.js';
 import { formatThoughtRow } from './thought.js';
 import { TurnModel, type Item } from './turn-model.js';
 
@@ -111,16 +111,17 @@ interface Piece {
 
 /**
  * A turn's thoughts and tool calls as the live view leaves them in
- * scrollback: a thought as its row, a lone tool as its step row (without
- * its details), a run of tools as a folded bundle (with its failed steps
- * under it). Text and notices between them are not shown, but split runs
- * as they did live.
+ * scrollback: a run of tool calls and the thoughts between them as a
+ * folded bundle (with its failed steps under it), a lone tool as its step
+ * row (with its error, if it failed), thoughts with no tool call near them
+ * as their rows. Text and notices between them are not shown, but split
+ * runs as they did live.
  */
 const pieces = (items: readonly Item[], context: StepContext): Piece[] => items.flatMap((item): Piece[] => {
   if (item.kind === 'block') {
     return item.block.kind === 'thought' ? [{ lines: [formatThoughtRow(item.block.text, undefined, context.width)], steps: 0 }] : [];
   }
-  const lines = item.tools.length === 1 ? [formatStepRow(item.tools[0]!, context)] : new Bundle(item.tools, false).folded(context);
+  const lines = item.steps.length === 1 ? foldedStep(item.tools[0]!, context) : new Bundle(item.steps, false).folded(context);
   return [{ lines, steps: item.tools.length }];
 });
 
