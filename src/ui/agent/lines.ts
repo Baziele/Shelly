@@ -12,6 +12,11 @@ export interface Rgb {
    * dropped on 16-colour terminals, where the nearest base colour is loud.
    */
   readonly soft?: boolean;
+  /**
+   * The 256-colour palette entry to use instead of the nearest one, for a
+   * colour whose nearest entry is wrong (a dark tint's is grey or garish).
+   */
+  readonly ansi256?: number;
 }
 
 /**

@@ -3,8 +3,8 @@ import type { PaintRow } from '../../render/live-region.js';
 import { DEFAULT_COLOR, type CellColor, type ColorDepth } from '../../render/sgr.js';
 import { displayWidth } from '../../render/text-width.js';
 import type { Tone } from '../theme.js';
-import type { Line, Rgb } from './lines.js';
-import { resolveColors } from './palette.js';
+import type { Line } from './lines.js';
+import { resolveColors, type ResolvedColor } from './palette.js';
 
 // Palette indexes behind the theme's tones (see theme.ts).
 const TONE_INDEX: Record<Tone, number | undefined> = {
@@ -22,7 +22,8 @@ const toneColor = (tone: Tone | undefined): CellColor => {
   return index === undefined ? DEFAULT_COLOR : { kind: 'indexed', index };
 };
 
-const rgbColor = (color: Rgb): CellColor => ({ kind: 'rgb', r: color.r, g: color.g, b: color.b });
+const explicitColor = (color: ResolvedColor): CellColor =>
+  typeof color === 'number' ? { kind: 'indexed', index: color } : { kind: 'rgb', r: color.r, g: color.g, b: color.b };
 
 /** A line straight to paint spans, for rows that need no layout. `depth`: as for `toStyledText`. */
 export const lineToPaintRow = (line: Line, depth?: ColorDepth): PaintRow => line.map((segment): PaintSpan => {
@@ -31,8 +32,8 @@ export const lineToPaintRow = (line: Line, depth?: ColorDepth): PaintRow => line
     text: segment.text,
     width: displayWidth(segment.text),
     style: {
-      fg: colors.fg ? rgbColor(colors.fg) : toneColor(segment.tone),
-      bg: colors.bg ? rgbColor(colors.bg) : DEFAULT_COLOR,
+      fg: colors.fg ? explicitColor(colors.fg) : toneColor(segment.tone),
+      bg: colors.bg ? explicitColor(colors.bg) : DEFAULT_COLOR,
       attributes: (segment.bold ? 1 : 0) | (segment.italic ? 4 : 0) | (segment.strike ? 128 : 0),
     },
   };

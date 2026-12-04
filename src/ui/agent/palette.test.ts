@@ -16,10 +16,15 @@ describe('segment colours', () => {
     assert.deepEqual(rgb('0f2a19', { soft: true }), { r: 15, g: 42, b: 25, soft: true });
   });
 
-  it('keeps explicit colours at 256 colours and above, and when the depth is not known', () => {
-    for (const depth of ['truecolor', 'ansi256', undefined] as const) {
+  it('keeps explicit colours in truecolor, and when the depth is not known', () => {
+    for (const depth of ['truecolor', undefined] as const) {
       assert.deepEqual(resolveColors(tinted, depth), { fg: DIFF.text, bg: DIFF.addRow });
     }
+  });
+
+  it('uses the palette entry a tint names at 256 colours, the colour itself otherwise', () => {
+    assert.deepEqual(resolveColors(tinted, 'ansi256'), { fg: DIFF.text, bg: 22 });
+    assert.equal(encodeRow(lineToPaintRow([{ text: 'x', bg: DIFF.removeWord }], 'ansi256'), 'ansi256'), '\u001b[0;48;5;88mx');
   });
 
   it('drops soft tints and foregrounds on 16-colour terminals, keeping a hard background', () => {
@@ -46,6 +51,7 @@ describe('segment colours', () => {
     const chunks = toStyledText([[keyword, tinted]], 'ansi16').chunks;
     assert.equal(chunks[0]!.fg?.intent, 'indexed', 'the tone stands in');
     assert.equal(chunks[1]!.bg, undefined, 'no tint');
-    assert.equal(toStyledText([[tinted]], 'ansi256').chunks[0]!.bg?.intent, 'rgb');
+    assert.equal(toStyledText([[tinted]], 'truecolor').chunks[0]!.bg?.intent, 'rgb');
+    assert.equal(toStyledText([[tinted]], 'ansi256').chunks[0]!.bg?.slot, 22);
   });
 });

@@ -1,8 +1,8 @@
 import { RGBA, StyledText, TextAttributes, type TextChunk } from '@opentui/core';
 import type { ColorDepth } from '../../render/sgr.js';
 import { theme, type Tone } from '../theme.js';
-import type { Line, Rgb, Segment } from './lines.js';
-import { resolveColors } from './palette.js';
+import type { Line, Segment } from './lines.js';
+import { resolveColors, type ResolvedColor } from './palette.js';
 
 const TONE_COLORS: Record<Tone, RGBA> = {
   text: theme.text,
@@ -14,7 +14,8 @@ const TONE_COLORS: Record<Tone, RGBA> = {
   warning: theme.warning,
 };
 
-const rgba = (color: Rgb): RGBA => RGBA.fromInts(color.r, color.g, color.b);
+const rgba = (color: ResolvedColor): RGBA =>
+  typeof color === 'number' ? RGBA.fromIndex(color) : RGBA.fromInts(color.r, color.g, color.b);
 
 const toChunk = (segment: Segment, depth: ColorDepth | undefined): TextChunk => {
   let attributes = 0;
