@@ -84,6 +84,6 @@ describe('scenario driver', { timeout: 60_000 }, () => {
   });
 
   it('cleans up its output directory afterwards', () => {
-    rmSync(outDir, { recursive: true, force: true });
+    rmSync(outDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 });

@@ -54,7 +54,7 @@ after(async () => {
       process.kill(daemonPid, 'SIGKILL');
     }
   }
-  rmSync(home, { recursive: true, force: true });
+  rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
 /** The RPCs a test below called through the client. */

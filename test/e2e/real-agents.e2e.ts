@@ -31,7 +31,7 @@ const temp = (prefix: string): string => {
   temps.push(dir);
   return dir;
 };
-after(() => temps.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
+after(() => temps.forEach((dir) => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })));
 
 const promptRow = (lines: string[]): string => lines[lastPromptRow(lines)]?.trimEnd() ?? '';
 
