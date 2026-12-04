@@ -232,3 +232,36 @@ describe('diff colours at each depth', () => {
     assert.match(plain, / \+ let a = 2;/);
   });
 });
+
+describe('a large rewrite', () => {
+  // 500 lines each changed into another: a rewrite, the size diff.ts still compares line by line.
+  const before = Array.from({ length: 500 }, (_, index) => `  const value${index} = compute(${index}, 'before');`).join('\n');
+  const after = Array.from({ length: 500 }, (_, index) => `  const value${index} = compute(${index}, 'after', true);`).join('\n');
+  const lines = diffLines(before, after);
+
+  it('pairs nothing past a few hundred comparisons', () => {
+    const removed = lines.filter((line) => line.kind === 'remove').map((line) => line.text);
+    const added = lines.filter((line) => line.kind === 'add').map((line) => line.text);
+    assert.equal(removed.length * added.length, 250_000);
+    assert.deepEqual(pairLines(removed, added), []);
+  });
+
+  for (const layout of ['unified', 'split'] as const) {
+    it(`draws only the rows it shows, quickly, in the ${layout} layout`, () => {
+      const started = performance.now();
+      const result = renderDiff(lines, { width: 160, layout, language: 'ts', maxRows: 12 });
+      const elapsed = performance.now() - started;
+      assert.equal(result.rows.length, 12);
+      assert.equal(result.hiddenChanges, 1000 - (layout === 'split' ? 24 : 12));
+      // Comparing every pair took seconds; drawing twelve rows takes a few milliseconds.
+      assert.ok(elapsed < 250, `took ${elapsed.toFixed(1)} ms`);
+    });
+  }
+
+  it('draws the same rows again from a cache, as a spinner tick asks for them', () => {
+    const options = { width: 120, layout: 'unified' as const, language: 'ts', maxRows: 12 };
+    const first = renderDiff(lines, options);
+    assert.equal(renderDiff(lines, options), first);
+    assert.notEqual(renderDiff(lines, { ...options, width: 100 }), first, 'another width draws again');
+  });
+});

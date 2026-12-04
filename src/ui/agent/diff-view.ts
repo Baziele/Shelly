@@ -123,6 +123,10 @@ const likeness = (before: string, after: string, spans: NonNullable<ReturnType<t
 
 /** Below this likeness two lines are not an edit of one another, and neither is marked. */
 const MIN_LIKENESS = 0.4;
+/** Removed × added lines compared at most, for one run of changes. */
+const MAX_PAIRINGS = 400;
+/** Lines longer than this (minified code, data) are never compared: they are cut on screen anyway. */
+const MAX_PAIRED_LINE = 1_000;
 
 /**
  * Removed lines paired with the added lines they were edited into, in order:
@@ -130,11 +134,22 @@ const MIN_LIKENESS = 0.4;
  */
 export const pairLines = (removed: readonly string[], added: readonly string[]): Pair[] => {
   const pairs: Pair[] = [];
+  // Each removed line is compared with every added line after the last pair: past a few hundred
+  // comparisons (a rewrite, not an edit), nothing is paired, and the lines are shown as replaced.
+  if (removed.length * added.length > MAX_PAIRINGS) {
+    return pairs;
+  }
   let from = 0;
   removed.forEach((before, at) => {
+    if (before.length > MAX_PAIRED_LINE) {
+      return;
+    }
     let best: Pair | undefined;
     let bestScore = MIN_LIKENESS;
     for (let candidate = from; candidate < added.length; candidate++) {
+      if (added[candidate]!.length > MAX_PAIRED_LINE) {
+        continue;
+      }
       const spans = changedSpans(before, added[candidate]!);
       const score = spans ? likeness(before, added[candidate]!, spans) : 0;
       if (spans && score >= bestScore && (!best || score > bestScore)) {
@@ -219,11 +234,14 @@ const cellOf = (line: DiffLine, span?: Span): Cell => ({
   ...(span ? { span } : {}),
 });
 
-/** The rows of `lines[start..end)`: runs of changes paired up, removed lines first. */
-const hunkRows = (lines: readonly DiffLine[], start: number, end: number, layout: DiffLayout): Row[] => {
+/**
+ * The rows of `lines[start..end)`: runs of changes paired up, removed lines
+ * first. Stops once it has `budget` rows: what would follow is never shown.
+ */
+const hunkRows = (lines: readonly DiffLine[], start: number, end: number, layout: DiffLayout, budget: number): Row[] => {
   const rows: Row[] = [];
   let index = start;
-  while (index < end) {
+  while (index < end && rows.length < budget) {
     const line = lines[index]!;
     if (line.kind === 'context') {
       rows.push(layout === 'unified'
@@ -238,17 +256,15 @@ const hunkRows = (lines: readonly DiffLine[], start: number, end: number, layout
       (lines[index]!.kind === 'remove' ? removed : added).push(lines[index]!);
       index++;
     }
-    const removedCode = removed.map((line) => oneLineCode(line.text));
-    const addedCode = added.map((line) => oneLineCode(line.text));
-    const pairs = pairLines(removedCode, addedCode);
-    const removedCells = removed.map((line, at) => {
-      const pair = pairs.find((candidate) => candidate.removed === at);
-      return cellOf(line, pair?.spans.before);
-    });
-    const addedCells = added.map((line, at) => {
-      const pair = pairs.find((candidate) => candidate.added === at);
-      return cellOf(line, pair?.spans.after);
-    });
+    // No more of either side than could be shown: a run of a thousand changed lines costs what twelve do.
+    const left = budget - rows.length;
+    const shownRemoved = removed.slice(0, left);
+    const shownAdded = added.slice(0, left);
+    const pairs = pairLines(shownRemoved.map((line) => oneLineCode(line.text)), shownAdded.map((line) => oneLineCode(line.text)));
+    const byRemoved = new Map(pairs.map((pair) => [pair.removed, pair]));
+    const byAdded = new Map(pairs.map((pair) => [pair.added, pair]));
+    const removedCells = shownRemoved.map((line, at) => cellOf(line, byRemoved.get(at)?.spans.before));
+    const addedCells = shownAdded.map((line, at) => cellOf(line, byAdded.get(at)?.spans.after));
     if (layout === 'unified') {
       rows.push(...[...removedCells, ...addedCells].map((cell): Row => ({ type: 'unified', cell })));
       continue;
@@ -365,6 +381,29 @@ const gutterWidth = (rows: readonly Row[]): number => {
  * `maxRows` rows; the changed lines that did not fit are counted.
  */
 export const renderDiff = (lines: readonly DiffLine[], options: DiffViewOptions): DiffRender => {
+  // A running tool's block is laid out again on every spinner tick: the same lines (diffOf keeps
+  // one array per tool content) at the same width and layout draw the same rows.
+  const key = JSON.stringify([options.width, options.layout, options.language, options.maxRows, options.indent, options.context]);
+  let cached = rendered.get(lines);
+  const hit = cached?.get(key);
+  if (hit) {
+    return hit;
+  }
+  const result = drawDiff(lines, options);
+  if (!cached) {
+    cached = new Map();
+    rendered.set(lines, cached);
+  }
+  if (cached.size >= 8) {
+    cached.clear();
+  }
+  cached.set(key, result);
+  return result;
+};
+
+const rendered = new WeakMap<readonly DiffLine[], Map<string, DiffRender>>();
+
+const drawDiff = (lines: readonly DiffLine[], options: DiffViewOptions): DiffRender => {
   const indent = options.indent ?? DEFAULT_INDENT;
   const layout = resolveDiffLayout(options.layout, options.width, indent);
   const totalChanges = lines.filter((line) => line.kind !== 'context').length;
@@ -377,7 +416,7 @@ export const renderDiff = (lines: readonly DiffLine[], options: DiffViewOptions)
     if (rows.length > 0) {
       rows.push({ type: 'gap' });
     }
-    rows.push(...hunkRows(lines, hunk.start, hunk.end, layout));
+    rows.push(...hunkRows(lines, hunk.start, hunk.end, layout, options.maxRows - rows.length + 1));
   }
   if (rows.length > options.maxRows) {
     rows = rows.slice(0, options.maxRows);
