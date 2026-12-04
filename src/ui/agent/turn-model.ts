@@ -32,6 +32,11 @@ export interface ToolBlock {
   stopped: boolean;
   /** How the user answered the permission prompt about this tool, if there was one. */
   permission?: PermissionOption['kind'] | null;
+  /** When it was first seen, and when it started running (it may wait on a prompt first). */
+  readonly seenAt: number;
+  runningAt: number | undefined;
+  /** When it finished (or the turn ended before it did). */
+  endedAt: number | undefined;
   version: number;
 }
 
@@ -79,6 +84,21 @@ export type Block = MessageBlock | ToolBlock | ThoughtBlock | LineBlock;
 
 export type PermissionRequest = ThreadEventOf<'permission.requested'>;
 
+/**
+ * What the view draws as one piece: a block on its own, or a run of
+ * consecutive tool blocks (`tools`). A run of several tools is a bundle;
+ * a run of one draws as a single step. A run is `closed` once no tool can
+ * join it: something else follows it, or the turn is over. Items cover
+ * `[start, end)` of the blocks.
+ */
+export type Item =
+  | { readonly kind: 'block'; readonly key: string; readonly block: Exclude<Block, ToolBlock>; readonly start: number; readonly end: number }
+  | { readonly kind: 'tools'; readonly key: string; readonly tools: readonly ToolBlock[]; readonly closed: boolean; readonly start: number; readonly end: number };
+
+/** Whether an item can go to scrollback: a run of tools only once it is closed and all of it is final. */
+export const isItemFinal = (item: Item): boolean =>
+  item.kind === 'block' ? item.block.final : item.closed && item.tools.every((tool) => tool.final);
+
 export type Phase =
   | { readonly type: 'starting' }
   | { readonly type: 'thinking' }
@@ -107,6 +127,8 @@ export class TurnModel {
   readonly blocks: Block[] = [];
   /** Blocks before this index are in scrollback. */
   committed = 0;
+  /** Nothing more will be added: the turn ended, or what is on screen was settled as it stands. */
+  settled = false;
   /** The current plan, shown live; it is committed when the turn ends. */
   plan: readonly PlanEntry[] | undefined;
   /** Permission requests waiting for an answer, oldest first; the first is shown. */
@@ -131,13 +153,38 @@ export class TurnModel {
     return this.toolIds.size;
   }
 
-  /** Index one past the last block that can be committed now. */
+  /** Index one past the last block that can be committed now: whole items only. */
   get stablePrefixEnd(): number {
     let end = this.committed;
-    while (end < this.blocks.length && this.blocks[end]!.final) {
-      end++;
+    for (const item of this.items()) {
+      if (!isItemFinal(item)) {
+        break;
+      }
+      end = item.end;
     }
     return end;
+  }
+
+  /** The blocks not in scrollback yet, as items (see `Item`). */
+  items(): Item[] {
+    const items: Item[] = [];
+    let index = this.committed;
+    while (index < this.blocks.length) {
+      const block = this.blocks[index]!;
+      if (block.kind !== 'tool') {
+        items.push({ kind: 'block', key: block.key, block, start: index, end: index + 1 });
+        index++;
+        continue;
+      }
+      const start = index;
+      const tools: ToolBlock[] = [];
+      while (index < this.blocks.length && this.blocks[index]!.kind === 'tool') {
+        tools.push(this.blocks[index] as ToolBlock);
+        index++;
+      }
+      items.push({ kind: 'tools', key: block.key, tools, closed: index < this.blocks.length || this.settled, start, end: index });
+    }
+    return items;
   }
 
   get phase(): Phase {
@@ -323,12 +370,28 @@ export class TurnModel {
       }
       existing.tool = tool;
       existing.final = isToolDone(tool);
+      this.stamp(existing);
       existing.version++;
       return;
     }
     this.toolIds.add(tool.id);
     this.finalizeMessages();
-    this.blocks.push({ kind: 'tool', key: this.key(), tool, final: isToolDone(tool), stopped: false, version: 0 });
+    const block: ToolBlock = {
+      kind: 'tool', key: this.key(), tool, final: isToolDone(tool), stopped: false, seenAt: this.now(), runningAt: undefined, endedAt: undefined, version: 0,
+    };
+    this.stamp(block);
+    this.blocks.push(block);
+  }
+
+  /** Note when a tool started running and when it finished, for its duration. */
+  private stamp(block: ToolBlock): void {
+    // A tool may go from pending straight to done: it then ran from when it was seen (or allowed).
+    if (block.tool.status === 'in_progress' && block.runningAt === undefined) {
+      block.runningAt = this.now();
+    }
+    if (block.final && block.endedAt === undefined) {
+      block.endedAt = this.now();
+    }
   }
 
   private resolvePermission(requestId: string, optionId: string | null): void {
@@ -346,6 +409,8 @@ export class TurnModel {
     const tool = request!.toolCallId ? this.findTool(request!.toolCallId) : undefined;
     if (tool && this.blocks.indexOf(tool) >= this.committed) {
       tool.permission = outcome;
+      // The wait for an answer is not the tool's own time.
+      tool.runningAt ??= this.now();
       tool.version++;
       return;
     }
@@ -376,9 +441,11 @@ export class TurnModel {
       if (block.kind === 'tool' && !block.final) {
         block.final = true;
         block.stopped = true;
+        block.endedAt = this.now();
         block.version++;
       }
     }
+    this.settled = true;
     for (const request of [...this.permissions]) {
       this.resolvePermission(request.requestId, null);
     }
@@ -441,6 +508,13 @@ export class TurnModel {
 }
 
 const isToolDone = (tool: ToolCall): boolean => tool.status === 'completed' || tool.status === 'failed';
+
+/** When a tool started: when it began running, or when it was first seen if it never showed as running. */
+export const toolStart = (block: ToolBlock): number => block.runningAt ?? block.seenAt;
+
+/** How long a tool ran (so far, while it runs). */
+export const toolDuration = (block: ToolBlock, now: number): number =>
+  Math.max(0, (block.endedAt ?? now) - toolStart(block));
 
 /** Whether a gap row separates `block` from the one before it: prose and tool rows are set apart. */
 export const hasGapBefore = (previous: Block | undefined, block: Block): boolean => {

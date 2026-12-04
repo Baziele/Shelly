@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { ThreadEvent, ToolCall } from '../../protocol/schema.js';
-import { hasGapBefore, TurnModel, type Phase } from './turn-model.js';
+import { hasGapBefore, toolDuration, toolStart, TurnModel, type Phase } from './turn-model.js';
 
 /** Read through a function: assert/strict narrows a getter's value after one check. */
 const phaseOf = (model: TurnModel): Phase => model.phase;
@@ -40,15 +40,65 @@ describe('TurnModel', () => {
     assert.equal(model.stablePrefixEnd, 1, 'the message is final once a tool starts');
   });
 
-  it('commits in order: a finished tool waits for a running one before it', () => {
+  it('commits a run of tools whole, once all of it is done and something else follows', () => {
     const model = new TurnModel();
     model.apply(tool('a', 'in_progress'));
     model.apply(tool('b', 'completed'));
     assert.equal(model.stablePrefixEnd, 0);
     model.apply(tool('a', 'completed'));
+    assert.equal(model.stablePrefixEnd, 0, 'another tool may still join the run');
+    model.apply(text('m', 'Done.'));
     assert.equal(model.stablePrefixEnd, 2);
     model.markCommitted(2);
     assert.equal(model.stablePrefixEnd, 2);
+  });
+
+  it('groups consecutive tools into runs; anything else ends one', () => {
+    const model = new TurnModel();
+    model.apply(tool('a', 'completed'));
+    model.apply(tool('b', 'completed'));
+    model.apply(text('m', 'Now the tests.'));
+    model.apply(tool('c', 'completed'));
+    model.apply(ev<'notice'>({ type: 'notice', turnId: 't', level: 'info', text: 'Saved.' }));
+    model.apply(tool('d', 'in_progress'));
+    const shape = model.items().map((item) => (item.kind === 'tools' ? `tools:${item.tools.map((block) => block.tool.id).join('')}:${item.closed ? 'closed' : 'open'}` : item.block.kind));
+    assert.deepEqual(shape, ['tools:ab:closed', 'message', 'tools:c:closed', 'line', 'tools:d:open']);
+    assert.equal(model.stablePrefixEnd, 5, 'the open run at the end waits');
+    model.apply(tool('d', 'completed'));
+    assert.equal(model.stablePrefixEnd, 5);
+    model.apply(end());
+    assert.equal(model.stablePrefixEnd, model.blocks.length, 'the end of the turn closes the last run');
+  });
+
+  it('closes the last run when what is on screen is settled without an end', () => {
+    const model = new TurnModel();
+    model.apply(tool('a', 'completed'));
+    model.apply(tool('b', 'in_progress'));
+    model.settle();
+    assert.equal(model.stablePrefixEnd, 2);
+    const [, b] = model.blocks;
+    assert.ok(b?.kind === 'tool' && b.stopped);
+  });
+
+  it('times each tool from when it runs (or is allowed) to when it is done', () => {
+    let now = 1000;
+    const model = new TurnModel({ now: () => now });
+    model.apply(tool('a', 'pending'));
+    now = 1500;
+    model.apply(tool('a', 'in_progress'));
+    now = 1900;
+    model.apply(tool('a', 'completed'));
+    model.apply(tool('b', 'pending'));
+    model.apply(ask('p1', 'b'));
+    now = 9000;
+    model.answer('p1', 'yes');
+    now = 9250;
+    model.apply(tool('b', 'completed'));
+    model.apply(tool('c', 'pending'));
+    now = 9400;
+    model.apply(tool('c', 'completed'));
+    const times = model.blocks.map((block) => (block.kind === 'tool' ? [toolStart(block), block.endedAt, toolDuration(block, now)] : []));
+    assert.deepEqual(times, [[1500, 1900, 400], [9000, 9250, 250], [9250, 9400, 150]]);
   });
 
   it('ignores updates to tools already in scrollback', () => {
