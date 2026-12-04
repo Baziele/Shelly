@@ -133,6 +133,22 @@ export class Bundle {
    * `openStep` (an index into the steps) shows that step's details too.
    */
   unfolded(context: StepContext, openStep?: number): Line[] {
+    return this.unfoldedLayout(context, openStep).lines;
+  }
+
+  /** The steps an unfolded bundle shows, by index: a running one shows its last few. */
+  get shownSteps(): number[] {
+    const first = this.firstShown;
+    return this.steps.map((_, index) => index).filter((index) => index >= first);
+  }
+
+  private get firstShown(): number {
+    // A long run shows its last steps while it runs: the live region is short.
+    return this.running ? Math.max(0, this.steps.length - MAX_LIVE_STEPS) : 0;
+  }
+
+  /** As unfolded(), with the row each step's row is on (`stepRows[index]`, -1 for a step not shown). */
+  unfoldedLayout(context: StepContext, openStep?: number): { readonly lines: Line[]; readonly stepRows: number[] } {
     const { width } = context;
     const totals = this.totals(context);
     const delta = deltaSegments(totals.added, totals.removed);
@@ -142,10 +158,10 @@ export class Bundle {
       width,
     );
     const rows: Line[] = [header];
+    const stepRows: number[] = this.steps.map(() => -1);
     const inner = panelWidth(width);
 
-    // A long run shows its last steps while it runs: the live region is short.
-    const first = this.running ? Math.max(0, this.steps.length - MAX_LIVE_STEPS) : 0;
+    const first = this.firstShown;
     if (first > 0) {
       rows.push(indent(deepRow([seg(`  ⋯ ${first} earlier step${first === 1 ? '' : 's'}`, 'muted')], inner)));
     }
@@ -153,6 +169,7 @@ export class Bundle {
       if (index < first) {
         return;
       }
+      stepRows[index] = rows.length;
       rows.push(indent(panelStepRow(step, context, inner)));
       if (index === openStep) {
         const details = formatTool(step.tool, { ...context, width: inner }, { stopped: step.stopped, permission: step.permission }).slice(1);
@@ -164,7 +181,7 @@ export class Bundle {
         rows.push(...errorLines(step, context, inner).map(indent));
       }
     });
-    return rows;
+    return { lines: rows, stepRows };
   }
 }
 

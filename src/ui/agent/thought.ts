@@ -105,6 +105,53 @@ export const formatThoughtRow = (text: string, durationMs: number | undefined, w
   ], width);
 };
 
+/** Rows of an unfolded thought's text at most; the rest is counted. */
+export const OPEN_THOUGHT_ROWS = 20;
+const OPEN_INDENT = 2;
+
+/** A thought's text as rows to read: markdown dropped, wrapped, paragraphs kept apart by one blank row. */
+const thoughtBody = (text: string, width: number): string[] => {
+  const rows: string[] = [];
+  for (const line of stripMarkdown(text).split('\n')) {
+    const plain = oneLine(line);
+    if (plain === '') {
+      if (rows.length > 0 && rows.at(-1) !== '') {
+        rows.push('');
+      }
+      continue;
+    }
+    rows.push(...wrapText(plain, width));
+  }
+  while (rows.at(-1) === '') {
+    rows.pop();
+  }
+  return rows;
+};
+
+/** One wrap per thought (keyed by its block) and width: an open thought is drawn on every frame it changes in. */
+const bodies = new WeakMap<object, { readonly text: string; readonly width: number; readonly rows: readonly string[] }>();
+
+/**
+ * A finished thought unfolded: its row, then all of its text, muted and in
+ * italics, indented under it; past OPEN_THOUGHT_ROWS rows, how many more.
+ */
+export const formatOpenThought = (text: string, durationMs: number | undefined, width: number, memo?: object): Line[] => {
+  const room = Math.max(8, width - OPEN_INDENT);
+  const cached = memo ? bodies.get(memo) : undefined;
+  const rows = cached?.text === text && cached.width === room ? cached.rows : thoughtBody(text, room);
+  if (memo && rows !== cached?.rows) {
+    bodies.set(memo, { text, width: room, rows });
+  }
+  const shown = rows.length > OPEN_THOUGHT_ROWS ? rows.slice(0, OPEN_THOUGHT_ROWS) : rows;
+  const hidden = rows.length - shown.length;
+  const pad = seg(' '.repeat(OPEN_INDENT));
+  return [
+    formatThoughtRow(text, durationMs, width),
+    ...shown.map((row): Line => (row === '' ? [] : fitLine([pad, seg(row, 'muted', { italic: true })], width))),
+    ...(hidden > 0 ? [fitLine([pad, seg(`… ${hidden} more line${hidden === 1 ? '' : 's'}`, 'muted')], width)] : []),
+  ];
+};
+
 // ─── Live ───────────────────────────────────────────────────────────────────
 
 const mix = (a: Rgb, b: Rgb, t: number): Rgb => ({
