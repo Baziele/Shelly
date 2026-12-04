@@ -129,7 +129,7 @@ describe('AgentView', { timeout: 30_000 }, () => {
     assert.match(split ?? '', /^ {3}23 - .*│ 23 \+ .*Ada Lovelac/, lines.join('\n'));
   });
 
-  it('draws a live edit again when the layout is switched', async () => {
+  it('draws a live edit again when Tab switches the layout', async () => {
     const { term, view } = await setup(140, 30, 'fix it');
     view.apply(event({ type: 'turn.started', text: 'fix it', at: clock() }));
     view.apply(event({
@@ -143,12 +143,14 @@ describe('AgentView', { timeout: 30_000 }, () => {
     const isSplit = (lines: string[]): boolean => lines.some((line) => /^ {4}1 - const a = 1; +│ {2}1 \+ const a = 2;/.test(line));
     const split = await eventually(() => term.allLines(), isSplit);
     assert.ok(isSplit(split), split.join('\n'));
-    assert.equal(view.toggleDiffLayout(), 'unified');
+    assert.ok(split.some((line) => line.includes('tab unified')), `the status line offers the switch:\n${split.join('\n')}`);
+    assert.equal(view.handleInput('\t'), true, 'Tab is the view\'s while an edit is on screen');
     assert.equal(view.diffLayout, 'unified');
     const isUnified = (lines: string[]): boolean =>
       lines.some((line) => /^ {3}1 \+ const a = 2;$/.test(line.trimEnd())) && !lines.some((line) => line.includes('│'));
     const unified = await eventually(() => term.allLines(), isUnified);
     assert.ok(isUnified(unified), unified.join('\n'));
+    assert.equal(view.toggleDiffLayout(), 'split', 'and back');
   });
 
   it('answers a permission prompt from the keyboard and folds the answer into its tool', async () => {

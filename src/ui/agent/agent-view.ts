@@ -376,7 +376,17 @@ export class AgentView {
       this.background();
       return true;
     }
+    if (key.name === 'tab' && this.editOnScreen()) {
+      this.toggleDiffLayout();
+      return true;
+    }
     return false;
+  }
+
+  /** An edit is still in the live region, where switching the diff layout redraws it. */
+  private editOnScreen(): boolean {
+    return this.model.blocks.slice(this.model.committed).some((block) =>
+      block.kind === 'tool' && block.tool.content.some((item) => item.type === 'diff' && item.oldText !== null));
   }
 
   /**
@@ -1006,7 +1016,13 @@ export class AgentView {
           ]
           : phase.type === 'stopping'
             ? []
-            : [{ text: 'esc background', short: 'esc bg', priority: 2 }, { text: '^c stop', short: '^c', priority: 1 }],
+            : [
+              ...(this.editOnScreen()
+                ? [{ text: `tab ${this.effectiveDiffLayout === 'split' ? 'unified' : 'split'}`, short: 'tab', priority: 3 }]
+                : []),
+              { text: 'esc background', short: 'esc bg', priority: 2 },
+              { text: '^c stop', short: '^c', priority: 1 },
+            ],
       }, context));
     }
     return lines;
