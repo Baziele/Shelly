@@ -274,6 +274,97 @@ describe('HostTerminal teardown', () => {
   }
 });
 
+describe('HostTerminal mouse reporting', () => {
+  it('turns it on and off once each, and off again on stop() whatever drew', async () => {
+    const { host, written } = fakeTerminal();
+    host.setMouseReporting(true);
+    host.setMouseReporting(true);
+    assert.equal(written().split('\u001b[?1000h\u001b[?1006h').length - 1, 1);
+    assert.equal(host.mouseReporting, true);
+    host.stop();
+    await sleep(5);
+    assert.ok(written().endsWith('\u001b[?1006l\u001b[?1000l\u001b[?2026l\u001b[0m\u001b[?25h'), JSON.stringify(written()));
+    assert.equal(host.mouseReporting, false);
+  });
+
+  it('turns it off on stop() even after the terminal was stopped once (the exit hook)', async () => {
+    const { host, written } = fakeTerminal();
+    host.stop();
+    host.setMouseReporting(true);
+    host.stop();
+    await sleep(5);
+    assert.ok(written().includes('\u001b[?1006l\u001b[?1000l'));
+  });
+
+  it('writes nothing more on stop() when it was turned off already', async () => {
+    const { host, written } = fakeTerminal();
+    host.setMouseReporting(true);
+    host.setMouseReporting(false);
+    host.stop();
+    await sleep(5);
+    assert.equal(written().split('\u001b[?1000l').length - 1, 1);
+  });
+
+  it('hands reports on while it is on, and drops those arriving just after it is off', async () => {
+    const { host, typed, answer } = fakeTerminal();
+    host.setMouseReporting(true);
+    await answer('\u001b[<0;3;4M');
+    host.setMouseReporting(false);
+    await answer('a\u001b[<0;3;4mb\u001b[<65;1;1M');
+    host.stop();
+    assert.deepEqual(typed, ['\u001b[<0;3;4M', 'ab']);
+  });
+
+  it('hands reports on by themselves while it is on, so input handed back to the shell never carries one', async () => {
+    const { host, typed, answer } = fakeTerminal();
+    host.setMouseReporting(true);
+    await answer('\u001b[200~pasted\u001b[<0;3;4M\u001b[201~x\u001b[<0;3;4m');
+    host.stop();
+    assert.deepEqual(typed, ['\u001b[<0;3;4M\u001b[<0;3;4m', '\u001b[200~pasted\u001b[201~x']);
+  });
+
+  it('puts a report split across reads back together, while on and just after it is off', async () => {
+    const { host, typed, answer } = fakeTerminal();
+    host.setMouseReporting(true);
+    await answer('a\u001b[<0;3');
+    await answer(';4Mb');
+    host.setMouseReporting(false);
+    await answer('c\u001b[<0;');
+    await answer('3;4md');
+    host.stop();
+    assert.deepEqual(typed, ['a', '\u001b[<0;3;4M', 'b', 'c', 'd']);
+  });
+
+  it('drops half a report whose rest never comes, rather than type it into the shell', async () => {
+    const { host, typed, answer } = fakeTerminal();
+    host.setMouseReporting(true);
+    host.setMouseReporting(false);
+    await answer('x\u001b[<0;3');
+    await sleep(80);
+    await answer('y');
+    host.stop();
+    assert.deepEqual(typed, ['x', 'y']);
+  });
+
+  it('drops the rest of a report that comes after its start was given up on, and only that', async () => {
+    const { host, typed, answer } = fakeTerminal();
+    host.setMouseReporting(true);
+    await answer('\u001b[<0;12');
+    await sleep(80);
+    await answer(';5Mz');
+    await answer('1;2M');
+    host.stop();
+    assert.deepEqual(typed, ['z', '1;2M']);
+  });
+
+  it('leaves reports alone when Shelly never turned it on (an app in the shell may use the mouse)', async () => {
+    const { host, typed, answer } = fakeTerminal();
+    await answer('\u001b[<0;3;4M');
+    host.stop();
+    assert.deepEqual(typed, ['\u001b[<0;3;4M']);
+  });
+});
+
 describe('HostTerminal input while a query waits', () => {
   it('passes keystrokes on at once, Ctrl-C included, instead of holding them for the reply', async () => {
     const { host, typed, answer } = fakeTerminal();

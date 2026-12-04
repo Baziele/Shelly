@@ -27,6 +27,12 @@ const LATE_REPLY_WINDOW_MS = 3000;
 const PARTIAL_REPORT_WAIT_MS = 50;
 /** The start of a cursor position report, cut off: ESC, ESC [, ESC [ ?, then digits and semicolons. */
 const PARTIAL_REPORT = /\u001b(?:\[\??(?:\d+(?:;\d*(?:;\d*)?)?)?)?$/;
+/** Mouse reports still on their way when reporting was turned off are dropped for this long after. */
+const LATE_MOUSE_MS = 1000;
+/** An SGR mouse report: never typed, so never text for the shell. */
+const MOUSE_REPORT = /\u001b\[<\d+;\d+;\d+[Mm]/g;
+/** The start of a mouse report, cut off at the end of a read: no key sends ESC [ <. */
+const PARTIAL_MOUSE_REPORT = /\u001b\[<[\d;]*$/;
 
 /**
  * The real terminal Shelly runs in. Owns raw mode on stdin and is the only
@@ -45,6 +51,11 @@ export class HostTerminal {
   private started = false;
   /** Input that may be the first part of an owed reply split across reads (over SSH, say). */
   private partialReport: { text: string; timer: NodeJS.Timeout } | undefined;
+  /** Shelly turned mouse reporting on (the `ui.mouse` setting, while a turn is shown). */
+  private mouse = false;
+  private mouseOffAt = 0;
+  /** Half a mouse report given up on (see deliverOrHold): its rest, should it come late, is not input either. */
+  private droppedMouseStart: { text: string; until: number } | undefined;
 
   constructor(
     private readonly input: NodeJS.ReadStream = process.stdin,
@@ -85,13 +96,16 @@ export class HostTerminal {
       }
     }
     this.input.pause();
-    if (this.started) {
+    if (this.started || this.mouse) {
       this.started = false;
+      // A terminal left reporting the mouse would type a report into the shell at every click.
+      const mouse = this.mouse ? ansi.mouseOff : '';
+      this.mouse = false;
       const output = this.output;
       // Writing to a stream that has ended or been destroyed fails later, as an error event.
       if (output.writable && !output.destroyed) {
         try {
-          output.write(ansi.endSynchronizedUpdate + ansi.resetStyle + ansi.showCursor);
+          output.write(mouse + ansi.endSynchronizedUpdate + ansi.resetStyle + ansi.showCursor);
         } catch {
           // Nothing left to draw on.
         }
@@ -117,6 +131,7 @@ export class HostTerminal {
       clearTimeout(this.partialReport.timer);
       this.partialReport = undefined;
     }
+    this.droppedMouseStart = undefined;
     this.expectedLateReplies = { count: 0, until: 0, position: undefined };
   }
 
@@ -130,6 +145,27 @@ export class HostTerminal {
     if (data) {
       this.output.write(data);
     }
+  }
+
+  /** Whether Shelly has mouse reporting on. */
+  get mouseReporting(): boolean {
+    return this.mouse;
+  }
+
+  /**
+   * Turn mouse reporting on or off. It is turned off by stop() whatever
+   * happened, and reports that arrive just after it is turned off (sent
+   * before the terminal saw it) are dropped, never handed on as input.
+   */
+  setMouseReporting(on: boolean): void {
+    if (on === this.mouse) {
+      return;
+    }
+    this.mouse = on;
+    if (!on) {
+      this.mouseOffAt = Date.now();
+    }
+    this.write(on ? ansi.mouseOn : ansi.mouseOff);
   }
 
   /**
@@ -172,6 +208,18 @@ export class HostTerminal {
       text = this.partialReport.text + text;
       this.partialReport = undefined;
     }
+    text = this.dropLateMouseRest(text);
+    if (this.mouse) {
+      // Reports go on by themselves, ahead of the rest: input the view hands back (a paste, keys
+      // typed ahead) goes to the shell later, and must not carry a report with it.
+      const reports = text.match(MOUSE_REPORT);
+      if (reports) {
+        text = text.replace(MOUSE_REPORT, '');
+        this.deliver(reports.join(''));
+      }
+    } else if (this.watchingMouse()) {
+      text = text.replace(MOUSE_REPORT, '');
+    }
     // A reply still owed for an earlier query (the plain echo of a DEC answer) comes ahead of a
     // new query's own: taken as that query's answer, it would leave the new query's to reach the shell.
     text = this.dropLateReplies(text);
@@ -211,6 +259,22 @@ export class HostTerminal {
     }
     this.deliverOrHold(text);
   };
+
+  /** The rest of a mouse report whose start was dropped, arriving late at the start of `text`, taken out. */
+  private dropLateMouseRest(text: string): string {
+    const dropped = this.droppedMouseStart;
+    this.droppedMouseStart = undefined;
+    if (!dropped || Date.now() > dropped.until) {
+      return text;
+    }
+    const whole = /^\u001b\[<\d+;\d+;\d+[Mm]/.exec(dropped.text + text);
+    return whole && whole[0].length > dropped.text.length ? text.slice(whole[0].length - dropped.text.length) : text;
+  }
+
+  /** Mouse reports may arrive: reporting is on, or was turned off moments ago. */
+  private watchingMouse(): boolean {
+    return this.mouse || (this.mouseOffAt > 0 && Date.now() - this.mouseOffAt < LATE_MOUSE_MS);
+  }
 
   /** Resolve the pending query with `position`. */
   private settleQuery(position: CursorPosition): void {
@@ -285,15 +349,23 @@ export class HostTerminal {
    */
   private deliverOrHold(input: string, mayBeCut = true): void {
     let text = input;
-    const partial = mayBeCut && (this.lateRepliesOwed() || this.pendingCursorQuery) ? PARTIAL_REPORT.exec(text) : null;
+    // Half a mouse report (split across reads) waits for its other half, which handleData then takes
+    // out with it; never the shell's, even if the view that wanted it has gone meanwhile.
+    const mouse = mayBeCut && this.watchingMouse() ? PARTIAL_MOUSE_REPORT.exec(text) : null;
+    const partial = mouse ?? (mayBeCut && (this.lateRepliesOwed() || this.pendingCursorQuery) ? PARTIAL_REPORT.exec(text) : null);
     if (partial) {
       const start = text.slice(partial.index);
       text = text.slice(0, partial.index);
       this.partialReport = {
         text: start,
         timer: setTimeout(() => {
-          // Nothing followed: it was input after all.
           this.partialReport = undefined;
+          if (mouse) {
+            // The rest has not come: not a key, so not the shell's. Its rest, if it comes late, goes too.
+            this.droppedMouseStart = { text: start, until: Date.now() + LATE_MOUSE_MS };
+            return;
+          }
+          // Nothing followed: it was input after all.
           this.deliverOrHold(this.dropLateReplies(start), false);
         }, PARTIAL_REPORT_WAIT_MS),
       };

@@ -25,6 +25,8 @@ const guard = crashGuard({
 });
 process.on('uncaughtException', guard.uncaughtException);
 process.on('unhandledRejection', guard.unhandledRejection);
+// However Shelly ends, the terminal is left as it was found: out of raw mode, mouse reporting off.
+process.on('exit', () => host.stop());
 
 shelly = new Shelly({
   host,

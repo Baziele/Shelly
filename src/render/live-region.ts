@@ -52,6 +52,15 @@ export class LiveRegion {
   private painted: string[] = [];
   private started = false;
   private readonly marginRows: number;
+  /**
+   * The screen row (1-based) the cursor is parked on, worked out from where
+   * the region started and what it wrote since: only for telling which live
+   * row a mouse click landed on, never for drawing. Unknown after a resize
+   * until the caller says (see setParkedRow).
+   */
+  private parked: number | undefined;
+  /** Bumped by every update that may move the region on screen. */
+  private moves = 0;
 
   constructor(
     private readonly screen: LiveRegionScreen,
@@ -80,6 +89,8 @@ export class LiveRegion {
     this.started = true;
     this.painted = [];
     this.rowsAbove = 0;
+    this.moves++;
+    this.parked = Math.min(Math.max(1, cursor.row) + (cursor.col > 1 ? 1 : 0), rows);
     if (cursor.col > 1) {
       // A line feed on the bottom row scrolls, which is what a fresh line there needs.
       this.screen.write(ansi.cursorTo(Math.min(cursor.row, rows), cursor.col) + ansi.resetStyle + '\r\n');
@@ -141,6 +152,13 @@ export class LiveRegion {
     // Parked in column 1 of the last live row (or on the fresh line after the committed rows).
     output += '\r' + ansi.autowrapOn + ansi.endSynchronizedUpdate;
     this.screen.write(output);
+    if (commit.length > 0 || this.redrawAll || encoded.length !== this.painted.length) {
+      this.moves++;
+      // Everything is written downwards from the region's top, scrolling at the bottom of the screen.
+      this.parked = this.parked === undefined || this.redrawAll
+        ? undefined
+        : Math.min(this.screen.size.rows, this.parked - this.rowsAbove + commit.length + Math.max(0, encoded.length - 1));
+    }
     this.painted = encoded;
     this.rowsAbove = Math.max(0, encoded.length - 1);
     this.redrawAll = false;
@@ -186,7 +204,39 @@ export class LiveRegion {
   relayout(): void {
     if (this.started) {
       this.redrawAll = true;
+      this.parked = undefined;
+      this.moves++;
     }
+  }
+
+  /** Where the region is on screen is known: the parked row (see `parked`). */
+  get positionKnown(): boolean {
+    return this.parked !== undefined;
+  }
+
+  /** A counter that changes whenever the region may have moved on screen; pass it back to setParkedRow. */
+  get moveCount(): number {
+    return this.moves;
+  }
+
+  /**
+   * The terminal said the cursor was on screen row `row` when the move
+   * count was `moves` (the caller asked right after an update): taken only
+   * if the region has not moved since.
+   */
+  setParkedRow(row: number, moves: number): void {
+    if (this.started && moves === this.moves) {
+      this.parked = row;
+    }
+  }
+
+  /** The live row (0-based, as last passed to update) shown on screen row `row`, if any and if known. */
+  liveRowAt(row: number): number | undefined {
+    if (this.parked === undefined) {
+      return undefined;
+    }
+    const index = row - (this.parked - this.rowsAbove);
+    return index >= 0 && index < this.painted.length ? index : undefined;
   }
 
   /** Erase the live region and leave a visible cursor at its start: a fresh line below everything committed. */
@@ -196,6 +246,8 @@ export class LiveRegion {
     }
     this.started = false;
     const up = this.rowsAbove;
+    this.parked = undefined;
+    this.moves++;
     this.painted = [];
     this.rowsAbove = 0;
     this.screen.write(

@@ -26,13 +26,24 @@ import { fitLine, oneLine, seg, type Line } from './lines.js';
 import { createMarkdownStyle, MessageView, type StableSplit } from './message-view.js';
 import { lineToPaintRow } from './paint-line.js';
 import { toStyledText } from './styled.js';
-import { formatLiveThought, formatThoughtRow } from './thought.js';
+import { formatLiveThought, formatOpenThought, formatThoughtRow } from './thought.js';
 import { Bundle } from './bundle.js';
+import { Folding, type FoldableItem, type FoldTarget } from './folding.js';
+import { markFocusedRow } from './focus-row.js';
+import { MOUSE_OFF, MOUSE_ON, takeMouseReports, isLeftPress } from './mouse.js';
 import { formatStep, isRunning } from './steps.js';
-import { hasGapBefore, isItemFinal, TurnModel, type Block, type Item, type LineBlock, type Phase, type PermissionRequest } from './turn-model.js';
+import { hasGapBefore, isItemFinal, TurnModel, type Block, type Item, type LineBlock, type Phase, type PermissionRequest, type ToolBlock } from './turn-model.js';
 
-/** The host terminal as the agent view uses it: its size, and output. It is never asked anything. */
-export type AgentViewHost = LiveRegionScreen;
+/**
+ * The host terminal as the agent view uses it: its size, and output. It is
+ * asked nothing, except where the cursor is after a resize while mouse
+ * reporting is on (to tell which row a click lands on).
+ */
+export interface AgentViewHost extends LiveRegionScreen {
+  /** Mouse reporting on or off; a host that has this keeps track, so it is always turned off. */
+  setMouseReporting?(on: boolean): void;
+  queryCursorPosition?(): Promise<CursorPosition>;
+}
 
 export interface AgentViewOptions {
   /** Shown in the status line and prompts: `Claude Code`. */
@@ -47,6 +58,8 @@ export interface AgentViewOptions {
   readonly timers?: Partial<ViewTimers>;
   /** How edits are laid out (the `ui.diffLayout` setting); `auto` when not given. */
   readonly diffLayout?: DiffLayoutSetting;
+  /** Report the mouse while the turn is shown, so a click opens and closes rows (the `ui.mouse` setting). */
+  readonly mouse?: boolean;
 }
 
 export interface ViewTimers {
@@ -107,6 +120,12 @@ interface BlockViewBase {
   syncedBlocks: number;
   syncedWidth: number;
   syncedSpinner: string;
+  /** How it was drawn open or closed (see foldKey). */
+  syncedFold: string;
+  /** What the user can open and close about it, as last drawn; undefined when nothing. */
+  fold: FoldableItem | undefined;
+  /** A bundle's rows of its steps, by step (-1: not shown), as last drawn. */
+  stepRows: readonly number[];
 }
 
 interface MessageBlockView extends BlockViewBase {
@@ -135,8 +154,63 @@ interface FrameSnapshot {
     readonly count: number;
     readonly split: StableSplit | undefined;
     readonly top: number;
+    readonly fold: FoldableItem | undefined;
+    readonly stepRows: readonly number[];
   }>;
 }
+
+/** A frame's pieces as the commit policy needs them. */
+export interface CommitPiece {
+  readonly bottom: number;
+  readonly final: boolean;
+  readonly count: number;
+  readonly split: StableSplit | undefined;
+  /** The user can open and close it. */
+  readonly foldable: boolean;
+}
+
+export interface CommitPlan {
+  /** Frame rows that go to scrollback. */
+  readonly end: number;
+  /** Pieces that go whole, and the model's blocks in them. */
+  readonly pieces: number;
+  readonly blocks: number;
+  /** The piece after them gives up its finished part too. */
+  readonly split: StableSplit | undefined;
+}
+
+/**
+ * Which rows of a frame `height` rows tall go to scrollback. Final pieces
+ * go in order, oldest first, never past one that is not final. From the
+ * first piece the user can open and close on, they stay in the live region
+ * while the frame fits in `maxLive` rows, and go, oldest first, only as far
+ * as it takes to fit; pieces before it have nothing to open and go at once.
+ * `flush` (the turn is over): every final piece goes.
+ */
+export const planCommit = (pieces: readonly CommitPiece[], height: number, maxLive: number, flush: boolean): CommitPlan => {
+  const firstFoldable = pieces.findIndex((piece) => piece.foldable);
+  const keep = (index: number, end: number): boolean =>
+    !flush && firstFoldable >= 0 && index >= firstFoldable && height - end <= maxLive;
+  let end = 0;
+  let count = 0;
+  let blocks = 0;
+  for (const piece of pieces) {
+    if (!piece.final || keep(count, end)) {
+      break;
+    }
+    end = piece.bottom;
+    count++;
+    blocks += piece.count;
+  }
+  // A streaming message right after them can give up its finished blocks too.
+  const streaming = pieces[count];
+  let split: StableSplit | undefined;
+  if (streaming?.split && streaming.split.row > end && !keep(count, end)) {
+    split = streaming.split;
+    end = streaming.split.row;
+  }
+  return { end, pieces: count, blocks, split };
+};
 
 /**
  * A running agent turn, drawn inline below the user's echoed request.
@@ -153,6 +227,18 @@ export class AgentView {
   private readonly blocksBox: BoxRenderable;
   private readonly extras: TextRenderable;
   private readonly views = new Map<string, BlockView>();
+  /** What the user opened and closed, and where the focus is. */
+  private readonly folding = new Folding();
+  /** The target each live row (as last painted) opens and closes, for clicks. */
+  private rowTargets: ReadonlyArray<FoldTarget | undefined> = [];
+  /** The live rows last painted, without the focus mark, and how many of them are final: what Esc commits. */
+  private lastLive: { readonly rows: readonly PaintRow[]; readonly final: number } = { rows: [], final: 0 };
+  private mouseOn = false;
+  /** The start of a mouse report cut off at the end of a read, waiting for the rest. */
+  private mouseTail = '';
+  private mouseTailTimer: unknown;
+  /** A cursor report asked for, to place the live region on screen after a resize. */
+  private askingWhere = false;
   private readonly listeners = new Set<(action: AgentAction) => void>();
   private readonly now: () => number;
   /** The agent's name as shown: it comes from config or the daemon, so it is sanitized. */
@@ -234,6 +320,9 @@ export class AgentView {
     this.started = true;
     this.startedAt = this.now();
     this.region.start(anchor);
+    if (this.options.mouse) {
+      this.setMouse(true);
+    }
     this.spinnerTimer = this.timers.setInterval(() => this.spin(), SPINNER_INTERVAL_MS);
     this.schedule();
     const early = this.early;
@@ -258,6 +347,8 @@ export class AgentView {
     this.model.apply(event);
     if (event.type === 'turn.ended') {
       this.timers.clearInterval(this.spinnerTimer);
+      // Nothing opens or closes any more: the mouse is the terminal's again.
+      this.setMouse(false);
     }
     this.schedule();
   }
@@ -329,7 +420,9 @@ export class AgentView {
       this.pendingEscape = undefined;
       data = `\u001b${data}`;
     }
-    const { text, pasted } = this.pastes.filter(data);
+    const filtered = this.pastes.filter(data);
+    const { pasted } = filtered;
+    let { text } = filtered;
     // A Ctrl-C typed outside a paste (a 0x03 inside one is pasted text, not a keystroke).
     if (text.includes('\u0003')) {
       this.stop();
@@ -338,6 +431,12 @@ export class AgentView {
     if (pasted) {
       return false;
     }
+    // Mouse reports are never keys, nor text for the shell: each is taken out, a click acted on.
+    const mouse = this.takeMouse(text);
+    if (mouse.used && mouse.rest === '') {
+      return true;
+    }
+    text = mouse.rest;
     if (text === '\u001b') {
       // Maybe the start of an escape sequence split across reads: wait for the rest.
       this.pendingEscape = this.timers.setTimeout(() => {
@@ -384,22 +483,139 @@ export class AgentView {
       return true;
     }
     if (key.name === 'escape') {
-      this.background();
+      // A focus goes first; the next Esc backgrounds the turn.
+      if (this.folding.clearFocus()) {
+        this.schedule();
+      } else {
+        this.background();
+      }
       return true;
     }
     if (key.name === 'tab' && this.editOnScreen()) {
       this.toggleDiffLayout();
       return true;
     }
-    return false;
+    return this.handleFoldKey(key);
   }
 
-  /** An edit is still in the live region, where switching the diff layout redraws it. */
+  /** ↑↓ move the focus over what can be opened; ⏎ opens or closes it, → opens, ← closes. */
+  private handleFoldKey(key: Key): boolean {
+    const items = this.foldables();
+    if ((key.name === 'enter' || key.name === 'right') && !this.focusOpens()) {
+      // A step with nothing more to show: there is nothing to open.
+      return true;
+    }
+    let used: boolean;
+    switch (key.name) {
+      case 'up':
+        used = this.folding.move(items, -1);
+        break;
+      case 'down':
+        used = this.folding.move(items, 1);
+        break;
+      case 'enter':
+        used = this.folding.toggle(items);
+        break;
+      case 'right':
+        used = this.folding.unfold(items);
+        break;
+      case 'left':
+        used = this.folding.fold(items);
+        break;
+      default:
+        return false;
+    }
+    if (used) {
+      this.schedule();
+    }
+    // Nothing to move over or act on: the key is not the view's (it goes to the shell after the turn).
+    return used;
+  }
+
+  /** Whether what is focused has something to show: always, but for a bundle's step with no details. */
+  private focusOpens(): boolean {
+    const focus = this.folding.focus;
+    if (focus?.step === undefined) {
+      return true;
+    }
+    const item = this.model.items().find((candidate) => candidate.key === focus.key);
+    const step = item?.kind === 'tools' ? item.tools[focus.step] : undefined;
+    return step !== undefined && (this.folding.openStep(focus.key) === focus.step || hasDetails(step));
+  }
+
+  /** What can be opened and closed in the live region, top to bottom, as last drawn. */
+  private foldables(): FoldableItem[] {
+    return this.model.items().flatMap((item) => {
+      const fold = this.views.get(item.key)?.fold;
+      return fold ? [fold] : [];
+    });
+  }
+
+  /** Whether `item` shows open: the user's choice, else its default. */
+  private isOpen(item: Item, final: boolean): boolean {
+    return this.folding.isOpen({ key: item.key, openByDefault: openByDefault(item, final), steps: [] });
+  }
+
+  /** An edit's diff is in the live region, where switching the diff layout redraws it. */
   private editOnScreen(): boolean {
-    // Only a tool on its own shows its diff; a bundle's steps do not.
-    return this.model.items().some((item) =>
-      item.kind === 'tools' && item.tools.length === 1
-      && item.tools[0]!.tool.content.some((content) => content.type === 'diff' && content.oldText !== null));
+    const isEdit = (step: ToolBlock | undefined): boolean =>
+      step?.tool.content.some((content) => content.type === 'diff' && content.oldText !== null) ?? false;
+    return this.model.items().some((item) => {
+      if (item.kind !== 'tools' || !this.isOpen(item, isItemFinal(item))) {
+        return false;
+      }
+      // A tool on its own shows its diff; a bundle only that of the step opened.
+      if (item.tools.length === 1) {
+        return isEdit(item.tools[0]);
+      }
+      const step = this.folding.openStep(item.key);
+      return step !== undefined && isEdit(item.tools[step]);
+    });
+  }
+
+  /** Take the mouse reports out of `text`, acting on clicks; `used` when there were any. */
+  private takeMouse(text: string): { readonly used: boolean; readonly rest: string } {
+    const tail = this.mouseTail;
+    if (tail === '' && !text.includes('\u001b[<')) {
+      return { used: false, rest: text };
+    }
+    this.timers.clearTimeout(this.mouseTailTimer);
+    this.mouseTail = '';
+    const { reports, rest, tail: cut } = takeMouseReports(tail + text);
+    if (cut) {
+      // The rest of a report split across reads comes moments later; one that never does is dropped.
+      this.mouseTail = cut;
+      this.mouseTailTimer = this.timers.setTimeout(() => {
+        this.mouseTail = '';
+      }, ESCAPE_WAIT_MS);
+    }
+    for (const report of reports) {
+      if (isLeftPress(report)) {
+        this.click(report.row);
+      }
+    }
+    return { used: reports.length > 0 || cut !== '' || tail !== '', rest };
+  }
+
+  /** A click on screen row `row`: on a row that opens and closes, it toggles that. */
+  private click(row: number): void {
+    const index = this.region.liveRowAt(row);
+    const target = index === undefined ? undefined : this.rowTargets[index];
+    if (target && this.folding.toggle(this.foldables(), target)) {
+      this.schedule();
+    }
+  }
+
+  private setMouse(on: boolean): void {
+    if (this.mouseOn === on) {
+      return;
+    }
+    this.mouseOn = on;
+    if (this.host.setMouseReporting) {
+      this.host.setMouseReporting(on);
+    } else {
+      this.host.write(on ? MOUSE_ON : MOUSE_OFF);
+    }
   }
 
   /**
@@ -489,15 +705,22 @@ export class AgentView {
   /** Stop at once and free the renderer, without committing anything more. */
   destroy(): void {
     if (this.state === 'running' || this.state === 'finishing') {
-      // Torn down mid-turn (an error, the shell exiting): no live rows or hidden cursor left behind.
+      // Torn down mid-turn (an error, the shell exiting): what is final stays, in scrollback; no
+      // live rows, hidden cursor or mouse reporting left behind.
       if (this.awaitingRelayout()) {
         this.region.relayout();
       }
+      const final = this.finalLiveRows();
+      if (final.length > 0) {
+        this.region.update(final, []);
+      }
       this.region.finish();
     }
+    this.setMouse(false);
     this.cancelAutoRelayout();
     this.state = 'done';
     this.timers.clearTimeout(this.pendingEscape);
+    this.timers.clearTimeout(this.mouseTailTimer);
     clearTimeout(this.frameTimer);
     this.timers.clearInterval(this.spinnerTimer);
     this.releaseIdleWaiters();
@@ -645,8 +868,14 @@ export class AgentView {
     this.timers.clearInterval(this.spinnerTimer);
     clearTimeout(this.frameTimer);
     const row = lineToPaintRow(formatBackgrounded(this.formatContext()));
-    this.region.update([row], []);
+    // What is final goes to scrollback as it is drawn, open or closed; the rest is the agent's to finish out of sight.
+    this.region.update([...this.finalLiveRows(), row], []);
     this.close();
+  }
+
+  /** The live rows last painted that are final (the front of them), without the focus mark. */
+  private finalLiveRows(): readonly PaintRow[] {
+    return this.lastLive.rows.slice(0, this.lastLive.final);
   }
 
   private emit(action: AgentAction): void {
@@ -719,13 +948,16 @@ export class AgentView {
         this.destroyView(key, view);
       }
     }
+    this.folding.validate(this.foldables());
 
     this.extras.content = toStyledText(this.extraLines(context), this.colorDepth);
   }
 
   private createView(item: Item): BlockView {
     const renderer = this.headless.renderer;
-    const base = { key: item.key, syncedFinal: false, syncedVersion: -1, syncedBlocks: 0, syncedWidth: -1, syncedSpinner: '' };
+    const base = {
+      key: item.key, syncedFinal: false, syncedVersion: -1, syncedBlocks: 0, syncedWidth: -1, syncedSpinner: '', syncedFold: '', fold: undefined, stepRows: [],
+    };
     if (item.kind === 'block' && item.block.kind === 'message') {
       const message = new MessageView(renderer, this.style, { codeMarks: this.colorDepth === 'none', colorDepth: this.colorDepth });
       return { ...base, kind: 'message', root: message.root, message };
@@ -754,9 +986,14 @@ export class AgentView {
           : !final && item.tools.some(isRunning))
         : item.block.kind === 'thought' && !item.block.final;
       const spinnerChanged = animated && view.syncedSpinner !== context.spinner;
-      if (view.syncedVersion !== version || view.syncedFinal !== final || view.syncedWidth !== context.width || spinnerChanged) {
-        view.text.content = toStyledText(this.itemLines(item, final, context), this.colorDepth);
+      const fold = this.foldKey(item, final);
+      if (view.syncedVersion !== version || view.syncedFinal !== final || view.syncedWidth !== context.width || spinnerChanged || view.syncedFold !== fold) {
+        const drawn = this.itemLines(item, final, context);
+        view.text.content = toStyledText(drawn.lines, this.colorDepth);
+        view.fold = drawn.fold;
+        view.stepRows = drawn.stepRows;
       }
+      view.syncedFold = fold;
     }
     view.syncedFinal = final;
     view.syncedVersion = version;
@@ -792,6 +1029,8 @@ export class AgentView {
         final: view.syncedFinal,
         count: view.syncedBlocks,
         split: view.kind === 'message' && !view.syncedFinal ? messageSplit(view.message, frame.rows, view.message.markdown.y - top) : undefined,
+        fold: view.fold,
+        stepRows: view.stepRows,
       }];
     });
     const width = frame.rows[0]?.reduce((sum, span) => sum + span.width, 0) ?? 0;
@@ -835,31 +1074,84 @@ export class AgentView {
       return;
     }
 
-    // The stable prefix, by what this frame drew: blocks in order, up to the first one not final.
-    let commitEnd = 0;
-    let committedPieces = 0;
-    let committedBlocks = 0;
-    for (const block of snapshot.blocks) {
-      if (!block.final) {
-        break;
-      }
-      commitEnd = block.bottom;
-      committedPieces++;
-      committedBlocks += block.count;
-    }
-    // A streaming message right after the stable prefix can give up its finished blocks too.
-    const streaming = snapshot.blocks[committedPieces];
-    let split: { key: string; split: StableSplit } | undefined;
-    if (streaming?.split && streaming.split.row > commitEnd) {
-      split = { key: streaming.key, split: streaming.split };
-      commitEnd = streaming.split.row;
+    // What goes to scrollback, by what this frame drew (see planCommit).
+    const pieces = snapshot.blocks.map((block) => ({ ...block, foldable: block.fold !== undefined }));
+    const flush = this.model.settled || this.state === 'finishing';
+    const plan = planCommit(pieces, snapshot.height, this.region.maxLiveRows, flush);
+    const commitEnd = plan.end;
+    const split = plan.split && { key: snapshot.blocks[plan.pieces]!.key, split: plan.split };
+    const live = snapshot.blocks.slice(plan.pieces);
+    if (plan.pieces > 0) {
+      // A focus on what went moves to the first item still live.
+      this.folding.committed(new Set(snapshot.blocks.slice(0, plan.pieces).map((block) => block.key)), live.flatMap((block) => (block.fold ? [block.fold] : [])));
     }
 
-    const commit = snapshot.rows.slice(0, commitEnd);
-    const live = this.clip(snapshot.rows.slice(commitEnd, snapshot.height));
-    this.region.update(commit, live);
+    const rows = snapshot.rows.slice(commitEnd, snapshot.height);
+    // What Esc would commit now: the final pieces at the front, as drawn.
+    const all = planCommit(pieces, snapshot.height, this.region.maxLiveRows, true);
+    this.lastLive = { rows, final: Math.max(0, all.end - commitEnd) };
+
+    // The rows that open and close something, and the focused one marked, before the tail is cut to fit.
+    const targets: Array<FoldTarget | undefined> = rows.map(() => undefined);
+    const marked = [...rows];
+    const focus = this.folding.focus;
+    for (const block of live) {
+      if (!block.fold) {
+        continue;
+      }
+      const at = (row: number): number => block.top - commitEnd + row;
+      const headRow = at(0);
+      if (headRow >= 0 && headRow < rows.length) {
+        targets[headRow] = { key: block.key };
+      }
+      block.stepRows.forEach((row, step) => {
+        if (row >= 0 && at(row) < rows.length) {
+          targets[at(row)] = { key: block.key, step };
+        }
+      });
+      if (focus?.key === block.key) {
+        const row = focus.step === undefined ? headRow : block.stepRows[focus.step] ?? -1;
+        const index = focus.step === undefined ? row : row < 0 ? -1 : at(row);
+        if (index >= 0 && index < marked.length) {
+          marked[index] = markFocusedRow(marked[index]!, this.colorDepth);
+        }
+      }
+    }
+    const clipped = this.clip(marked);
+    const cut = marked.length - clipped.length;
+    // Clipped: the note row on top stands for the rows cut; the rest keep their targets.
+    this.rowTargets = cut === 0 ? targets : [undefined, ...targets.slice(cut + 1)];
+
+    this.region.update(snapshot.rows.slice(0, commitEnd), clipped);
     this.stats.frames++;
-    this.afterCommit(snapshot, commitEnd, committedBlocks, split);
+    this.placeRegion();
+    this.afterCommit(snapshot, commitEnd, plan.blocks, split);
+  }
+
+  /**
+   * With mouse reporting on, where the live region is on screen must be
+   * known to tell which row a click is on: after a resize it is not, and
+   * the terminal is asked where the cursor is.
+   */
+  private placeRegion(): void {
+    if (!this.mouseOn || this.askingWhere || this.region.positionKnown || !this.host.queryCursorPosition) {
+      return;
+    }
+    this.askingWhere = true;
+    const moves = this.region.moveCount;
+    this.host.queryCursorPosition().then(
+      (cursor) => {
+        this.askingWhere = false;
+        this.region.setParkedRow(cursor.row, moves);
+        if (!this.region.positionKnown) {
+          // It moved meanwhile: ask again after the next frame.
+          this.schedule();
+        }
+      },
+      () => {
+        this.askingWhere = false;
+      },
+    );
   }
 
   /** After the rows of the stable prefix went to scrollback: their block views go, and the rest draws again. */
@@ -922,8 +1214,10 @@ export class AgentView {
   }
 
   private isIdle(): boolean {
+    // While the turn runs, finished pieces may stay live (see planCommit); once it is over, all of them go.
+    const flush = this.model.settled || this.state === 'finishing';
     return !this.awaitingFrame && !this.dirty && !this.frameTimer
-      && this.model.stablePrefixEnd === this.model.committed
+      && (!flush || this.model.stablePrefixEnd === this.model.committed)
       && this.model.items().every((item) => {
         const view = this.views.get(item.key);
         return view?.syncedVersion === itemVersion(item) && view.syncedFinal === isItemFinal(item);
@@ -947,8 +1241,10 @@ export class AgentView {
   }
 
   private close(): void {
+    this.setMouse(false);
     this.region.finish();
     this.state = 'done';
+    this.timers.clearTimeout(this.mouseTailTimer);
     clearTimeout(this.frameTimer);
     this.frameTimer = undefined;
     this.timers.clearInterval(this.spinnerTimer);
@@ -981,30 +1277,74 @@ export class AgentView {
     };
   }
 
+  /** How `item` is open or closed now, as a key that changes when its rows would. */
+  private foldKey(item: Item, final: boolean): string {
+    const open = this.isOpen(item, final);
+    return item.kind === 'tools' && item.tools.length > 1 && open ? `open:${this.folding.openStep(item.key) ?? ''}` : String(open);
+  }
+
   /**
-   * A piece's rows: a tool on its own as a step with its details; a bundle
-   * unfolded while it runs and folded once it is done.
+   * A piece's rows, open or closed as the user left it: a tool on its own
+   * as a step, with its details unless closed; a bundle unfolded while it
+   * runs and folded once it is done, unless opened or closed; a finished
+   * thought as one row, or opened, all of its text. Also what can be opened
+   * and closed about it, and a bundle's rows of its steps.
    */
-  private itemLines(item: Item, final: boolean, context: FormatContext): Line[] {
+  private itemLines(item: Item, final: boolean, context: FormatContext): { readonly lines: Line[]; readonly fold: FoldableItem | undefined; readonly stepRows: readonly number[] } {
+    const open = this.isOpen(item, final);
+    const foldable = (steps: readonly number[] = []): FoldableItem => ({ key: item.key, openByDefault: openByDefault(item, final), steps });
     if (item.kind === 'block') {
       const { block } = item;
       switch (block.kind) {
         case 'line':
-          return lineBlockLines(block, context);
+          return { lines: lineBlockLines(block, context), fold: undefined, stepRows: [] };
         case 'thought':
-          return block.final
-            ? [formatThoughtRow(block.text, block.durationMs, context.width)]
-            : formatLiveThought(block.text, context.width, Math.floor(this.now() / SPINNER_INTERVAL_MS), this.colorDepth, block);
+          if (!block.final) {
+            return { lines: formatLiveThought(block.text, context.width, Math.floor(this.now() / SPINNER_INTERVAL_MS), this.colorDepth, block), fold: undefined, stepRows: [] };
+          }
+          return {
+            lines: open ? formatOpenThought(block.text, block.durationMs, context.width, block) : [formatThoughtRow(block.text, block.durationMs, context.width)],
+            fold: foldable(),
+            stepRows: [],
+          };
         case 'message':
-          return [];
+          return { lines: [], fold: undefined, stepRows: [] };
       }
     }
     const stepContext = { ...context, now: this.now() };
     if (item.tools.length === 1) {
-      return formatStep(item.tools[0]!, stepContext);
+      const lines = formatStep(item.tools[0]!, stepContext);
+      // Only a step with details (output, a diff, an error) opens and closes.
+      return lines.length > 1
+        ? { lines: open ? lines : lines.slice(0, 1), fold: foldable(), stepRows: [] }
+        : { lines, fold: undefined, stepRows: [] };
     }
     const bundle = new Bundle(item.tools, !final);
-    return final ? bundle.folded(stepContext) : bundle.unfolded(stepContext);
+    const fold = foldable(bundle.shownSteps);
+    if (!open) {
+      return { lines: bundle.folded(stepContext), fold, stepRows: [] };
+    }
+    const { lines, stepRows } = bundle.unfoldedLayout(stepContext, this.folding.openStep(item.key));
+    return { lines, fold, stepRows };
+  }
+
+  /**
+   * The status line's keys while the turn runs, the most important first to
+   * stay: ^c, esc, then what the focus would do, the diff layout, and the
+   * arrows.
+   */
+  private runningHints(): Array<{ readonly text: string; readonly short?: string; readonly priority: number }> {
+    const items = this.foldables();
+    const focused = this.folding.focus !== undefined;
+    return [
+      ...(items.length > 0 ? [{ text: '↑↓ select', short: '↑↓', priority: 5 }] : []),
+      ...(focused && this.focusOpens() ? [{ text: this.folding.focusedOpen(items) ? '⏎ close' : '⏎ open', short: '⏎', priority: 3 }] : []),
+      ...(this.editOnScreen()
+        ? [{ text: `tab ${this.effectiveDiffLayout === 'split' ? 'unified' : 'split'}`, short: 'tab', priority: 4 }]
+        : []),
+      focused ? { text: 'esc deselect', short: 'esc', priority: 2 } : { text: 'esc background', short: 'esc bg', priority: 2 },
+      { text: '^c stop', short: '^c', priority: 1 },
+    ];
   }
 
   /** The live rows under the blocks: plan, permission prompt and status. */
@@ -1050,18 +1390,32 @@ export class AgentView {
           ]
           : phase.type === 'stopping'
             ? []
-            : [
-              ...(this.editOnScreen()
-                ? [{ text: `tab ${this.effectiveDiffLayout === 'split' ? 'unified' : 'split'}`, short: 'tab', priority: 3 }]
-                : []),
-              { text: 'esc background', short: 'esc bg', priority: 2 },
-              { text: '^c stop', short: '^c', priority: 1 },
-            ],
+            : this.runningHints(),
       }, context));
     }
     return lines;
   }
 }
+
+/** Whether a step has details to show under it (as formatTool draws them): a diff, a command's output, an error. */
+const hasDetails = (step: ToolBlock): boolean => {
+  const { tool } = step;
+  if (tool.content.some((content) => content.type === 'diff')) {
+    return true;
+  }
+  if (tool.kind === 'execute' && tool.content.some((content) => content.type === 'text' && content.text.trim() !== '')) {
+    return true;
+  }
+  const rejected = step.permission === null || (step.permission?.startsWith('reject') ?? false);
+  return tool.status === 'failed' && !rejected;
+};
+
+/**
+ * How a piece shows when the user has not opened or closed it: a running
+ * bundle and a step's details open, a finished bundle and a thought closed.
+ */
+const openByDefault = (item: Item, final: boolean): boolean =>
+  item.kind === 'tools' ? item.tools.length === 1 || !final : false;
 
 /** Changes whenever anything in the piece does: block versions only grow, and a run only gains blocks. */
 const itemVersion = (item: Item): number =>

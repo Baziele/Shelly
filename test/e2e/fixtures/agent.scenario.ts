@@ -24,6 +24,32 @@ const work = (ms: number): Step[] => [
 
 const slowWork = work(2500);
 
+const ROOT = '/workspace/demo';
+const done = (id: string, title: string, kind: string, extra: Record<string, unknown> = {}): Step[] => [
+  { type: 'tool_call', id, title, kind, status: 'in_progress', ...extra } as Step,
+  { type: 'tool_update', id, status: 'completed', ...extra } as Step,
+];
+
+/**
+ * A thought, a bundle of three steps, an edit on its own, then a command
+ * that runs until the turn is stopped: pieces to open and close while the
+ * turn is on screen (`unfold me please`).
+ */
+const foldable: Step[] = [
+  { type: 'thought', text: '**Reading the project**\n\nI will look at the entry point and the failing test first.\n\nThen I will fix the greeting and run the tests again.' },
+  ...done('read-1', 'Read src/greet.ts', 'read', { locations: [{ path: `${ROOT}/src/greet.ts` }], content: [{ type: 'content', content: { type: 'text', text: 'export const greet = (name) => {\n  return "Hello " + name;\n};\n' } }] }),
+  ...done('search-1', 'grep -n "greet(" src', 'search', { content: [{ type: 'content', content: { type: 'text', text: 'Found 2 files' } }] }),
+  ...done('exec-1', 'Run `pnpm test`', 'execute', { content: [{ type: 'content', content: { type: 'text', text: 'not ok 1 - greet adds a comma\nℹ tests 3\nℹ fail 1' } }] }),
+  { type: 'message', text: 'The greeting lacks a comma. Fixing it.\n\n' },
+  ...done('edit-1', 'Edit src/greet.ts', 'edit', {
+    locations: [{ path: `${ROOT}/src/greet.ts`, line: 2 }],
+    content: [{ type: 'diff', path: `${ROOT}/src/greet.ts`, oldText: 'export const greet = (name) => {\n  return "Hello " + name;\n};\n', newText: 'export const greet = (name) => {\n  return `Hello, ${name}!`;\n};\n' }],
+  }),
+  { type: 'message', text: 'Now the tests again.\n\n' },
+  { type: 'tool_call', id: 'exec-2', title: 'Run `sleep 600`', kind: 'execute', status: 'in_progress' },
+  { type: 'wait', ms: 600_000 },
+];
+
 export default defineScenario({
   ...base,
   name: 'e2e',
@@ -36,6 +62,7 @@ export default defineScenario({
     { match: 'permission', script: permission },
     { match: 'long', script: [{ type: 'message', text: `Here it is:\n\n${longLines}\n\nThat was all of it.`, charsPerTick: 400, tickMs: 20 }] },
     { match: 'slow', script: slowWork },
+    { match: 'unfold me please', script: foldable },
     { match: 'marathon', script: work(7000) },
     // Refuses the prompt as ACP's authRequired, as a signed-out agent does.
     { match: 'pretend signed out', script: [{ type: 'error', code: -32000, message: 'Authentication required' }] },
