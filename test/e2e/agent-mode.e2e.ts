@@ -224,7 +224,7 @@ for (const shell of E2E_SHELLS) {
         await driver.type(`::${text}\r`);
         const lines = await waitForTurnEnd(driver, text, signedOut);
         const echo = lines.findLastIndex((line) => line.startsWith(`$ :: ${text}`));
-        assert.ok(!lines.slice(echo).some((line) => /^✓ /.test(line)), lines.join('\n'));
+        assert.ok(!lines.slice(echo).some((line) => /^✓ \d+s/.test(line)), lines.join('\n'));
       }
       await driver.type('::/threads\r');
       await driver.waitForText('Pick a thread', { timeoutMs: TURN_MS });
@@ -263,11 +263,11 @@ for (const shell of E2E_SHELLS) {
       const driver = stack.driver;
       await driver.type('::slow redraws\r');
       const lines = await driver.waitFor(
-        (rows) => rows.some((row) => row.includes('The build passed')) && rows.some((row) => /^✓ /.test(row)) && atPrompt(rows),
+        (rows) => rows.some((row) => row.includes('The build passed')) && rows.some((row) => /^✓ \d+s/.test(row)) && atPrompt(rows),
         'the turn to end and the prompt to come back',
         { timeoutMs: TURN_MS },
       );
-      const summary = lines.findIndex((row) => /^✓ /.test(row));
+      const summary = lines.findIndex((row) => /^✓ \d+s/.test(row));
       assert.deepEqual(lines.slice(summary, summary + 3).map((row) => row.trimEnd()), [lines[summary]!.trimEnd(), 'top', '$'], lines.join('\n'));
       assert.equal(lines.filter((row) => row.trimEnd() === 'top').length, 2, 'one prompt before the request, one after');
     });

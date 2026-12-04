@@ -15,7 +15,6 @@ import {
   formatPlan,
   formatStatus,
   formatSummary,
-  formatTool,
   shortToolTitle,
   spinnerFrame,
   UNKNOWN_AGENT,
@@ -28,7 +27,9 @@ import { createMarkdownStyle, MessageView, type StableSplit } from './message-vi
 import { lineToPaintRow } from './paint-line.js';
 import { toStyledText } from './styled.js';
 import { formatLiveThought, formatThoughtRow } from './thought.js';
-import { hasGapBefore, TurnModel, type Block, type LineBlock, type Phase, type PermissionRequest } from './turn-model.js';
+import { Bundle } from './bundle.js';
+import { formatStep, isRunning } from './steps.js';
+import { hasGapBefore, isItemFinal, TurnModel, type Block, type Item, type LineBlock, type Phase, type PermissionRequest } from './turn-model.js';
 
 /** The host terminal as the agent view uses it: its size, and output. It is never asked anything. */
 export type AgentViewHost = LiveRegionScreen;
@@ -102,6 +103,8 @@ interface BlockViewBase {
   /** What the last sync showed: commits go by what was drawn, not by the model. */
   syncedFinal: boolean;
   syncedVersion: number;
+  /** Blocks the view drew: a run of tools draws several. */
+  syncedBlocks: number;
   syncedWidth: number;
   syncedSpinner: string;
 }
@@ -124,7 +127,15 @@ interface FrameSnapshot {
   /** Cells across the frame: the width OpenTUI actually drew at. */
   readonly width: number;
   readonly height: number;
-  readonly blocks: ReadonlyArray<{ readonly key: string; readonly bottom: number; readonly final: boolean; readonly split: StableSplit | undefined; readonly top: number }>;
+  readonly blocks: ReadonlyArray<{
+    readonly key: string;
+    readonly bottom: number;
+    readonly final: boolean;
+    /** Blocks of the model this piece drew: several for a run of tools. */
+    readonly count: number;
+    readonly split: StableSplit | undefined;
+    readonly top: number;
+  }>;
 }
 
 /**
@@ -385,8 +396,10 @@ export class AgentView {
 
   /** An edit is still in the live region, where switching the diff layout redraws it. */
   private editOnScreen(): boolean {
-    return this.model.blocks.slice(this.model.committed).some((block) =>
-      block.kind === 'tool' && block.tool.content.some((item) => item.type === 'diff' && item.oldText !== null));
+    // Only a tool on its own shows its diff; a bundle's steps do not.
+    return this.model.items().some((item) =>
+      item.kind === 'tools' && item.tools.length === 1
+      && item.tools[0]!.tool.content.some((content) => content.type === 'diff' && content.oldText !== null));
   }
 
   /**
@@ -684,24 +697,22 @@ export class AgentView {
   /** Bring the OpenTUI tree up to date with the model. */
   private sync(): void {
     const context = this.formatContext();
-    const { blocks, committed } = this.model;
+    const { blocks } = this.model;
     const liveKeys = new Set<string>();
 
-    for (let index = committed; index < blocks.length; index++) {
-      const block = blocks[index]!;
-      liveKeys.add(block.key);
-      let view = this.views.get(block.key);
+    this.model.items().forEach((item, position) => {
+      liveKeys.add(item.key);
+      let view = this.views.get(item.key);
       if (!view) {
-        view = this.createView(block);
-        this.views.set(block.key, view);
+        view = this.createView(item);
+        this.views.set(item.key, view);
       }
-      // Blocks can be inserted mid-list (a permission outcome above its tool); keep the tree in order.
-      const position = index - committed;
+      // Blocks can be inserted mid-list (a plan before the closing message); keep the tree in order.
       if (this.blocksBox.getChildren()[position] !== view.root) {
         this.blocksBox.add(view.root, position);
       }
-      this.updateView(view, block, blocks[index - 1], context);
-    }
+      this.updateView(view, item, blocks[item.start - 1], context);
+    });
 
     for (const [key, view] of this.views) {
       if (!liveKeys.has(key)) {
@@ -712,10 +723,10 @@ export class AgentView {
     this.extras.content = toStyledText(this.extraLines(context), this.colorDepth);
   }
 
-  private createView(block: Block): BlockView {
+  private createView(item: Item): BlockView {
     const renderer = this.headless.renderer;
-    const base = { key: block.key, syncedFinal: false, syncedVersion: -1, syncedWidth: -1, syncedSpinner: '' };
-    if (block.kind === 'message') {
+    const base = { key: item.key, syncedFinal: false, syncedVersion: -1, syncedBlocks: 0, syncedWidth: -1, syncedSpinner: '' };
+    if (item.kind === 'block' && item.block.kind === 'message') {
       const message = new MessageView(renderer, this.style, { codeMarks: this.colorDepth === 'none', colorDepth: this.colorDepth });
       return { ...base, kind: 'message', root: message.root, message };
     }
@@ -725,24 +736,31 @@ export class AgentView {
     return { ...base, kind: 'text', root, text };
   }
 
-  private updateView(view: BlockView, block: Block, previous: Block | undefined, context: FormatContext): void {
-    const gap = hasGapBefore(previous, block);
-    if (view.kind === 'message' && block.kind === 'message') {
+  private updateView(view: BlockView, item: Item, previous: Block | undefined, context: FormatContext): void {
+    const gap = hasGapBefore(previous, item.kind === 'block' ? item.block : item.tools[0]!);
+    const version = itemVersion(item);
+    const final = isItemFinal(item);
+    if (view.kind === 'message' && item.kind === 'block' && item.block.kind === 'message') {
       view.message.gapBefore = gap;
-      if (view.syncedVersion !== block.version) {
-        view.message.update(block.text, block.final);
+      if (view.syncedVersion !== version) {
+        view.message.update(item.block.text, item.block.final);
       }
     } else if (view.kind === 'text') {
       view.root.marginTop = gap ? 1 : 0;
-      const animated = (block.kind === 'tool' && block.tool.status === 'in_progress' && !block.stopped)
-        || (block.kind === 'thought' && !block.final);
+      // A running step's spinner and time move on every frame; so does a running bundle's time, and a live thought.
+      const animated = item.kind === 'tools'
+        ? (item.tools.length === 1
+          ? item.tools[0]!.tool.status === 'in_progress' && !item.tools[0]!.stopped
+          : !final && item.tools.some(isRunning))
+        : item.block.kind === 'thought' && !item.block.final;
       const spinnerChanged = animated && view.syncedSpinner !== context.spinner;
-      if (view.syncedVersion !== block.version || view.syncedWidth !== context.width || spinnerChanged) {
-        view.text.content = toStyledText(this.blockLines(block, context), this.colorDepth);
+      if (view.syncedVersion !== version || view.syncedFinal !== final || view.syncedWidth !== context.width || spinnerChanged) {
+        view.text.content = toStyledText(this.itemLines(item, final, context), this.colorDepth);
       }
     }
-    view.syncedFinal = block.final;
-    view.syncedVersion = block.version;
+    view.syncedFinal = final;
+    view.syncedVersion = version;
+    view.syncedBlocks = item.end - item.start;
     view.syncedWidth = context.width;
     view.syncedSpinner = context.spinner;
   }
@@ -762,16 +780,17 @@ export class AgentView {
       return;
     }
     const top = this.root.y;
-    const blocks = this.model.blocks.slice(this.model.committed).flatMap((block) => {
-      const view = this.views.get(block.key);
+    const blocks = this.model.items().flatMap((item) => {
+      const view = this.views.get(item.key);
       if (!view) {
         return [];
       }
       return [{
-        key: block.key,
+        key: item.key,
         top: view.root.y - top,
         bottom: view.root.y + view.root.height - top,
         final: view.syncedFinal,
+        count: view.syncedBlocks,
         split: view.kind === 'message' && !view.syncedFinal ? messageSplit(view.message, frame.rows, view.message.markdown.y - top) : undefined,
       }];
     });
@@ -818,16 +837,18 @@ export class AgentView {
 
     // The stable prefix, by what this frame drew: blocks in order, up to the first one not final.
     let commitEnd = 0;
+    let committedPieces = 0;
     let committedBlocks = 0;
     for (const block of snapshot.blocks) {
       if (!block.final) {
         break;
       }
       commitEnd = block.bottom;
-      committedBlocks++;
+      committedPieces++;
+      committedBlocks += block.count;
     }
     // A streaming message right after the stable prefix can give up its finished blocks too.
-    const streaming = snapshot.blocks[committedBlocks];
+    const streaming = snapshot.blocks[committedPieces];
     let split: { key: string; split: StableSplit } | undefined;
     if (streaming?.split && streaming.split.row > commitEnd) {
       split = { key: streaming.key, split: streaming.split };
@@ -903,7 +924,10 @@ export class AgentView {
   private isIdle(): boolean {
     return !this.awaitingFrame && !this.dirty && !this.frameTimer
       && this.model.stablePrefixEnd === this.model.committed
-      && this.model.blocks.slice(this.model.committed).every((block) => this.views.get(block.key)?.syncedVersion === block.version);
+      && this.model.items().every((item) => {
+        const view = this.views.get(item.key);
+        return view?.syncedVersion === itemVersion(item) && view.syncedFinal === isItemFinal(item);
+      });
   }
 
   private whenIdle(): Promise<void> {
@@ -957,19 +981,30 @@ export class AgentView {
     };
   }
 
-  private blockLines(block: Block, context: FormatContext): Line[] {
-    switch (block.kind) {
-      case 'tool':
-        return formatTool(block.tool, context, { stopped: block.stopped, permission: block.permission });
-      case 'line':
-        return lineBlockLines(block, context);
-      case 'thought':
-        return block.final
-          ? [formatThoughtRow(block.text, block.durationMs, context.width)]
-          : formatLiveThought(block.text, context.width, Math.floor(this.now() / SPINNER_INTERVAL_MS), this.colorDepth, block);
-      case 'message':
-        return [];
+  /**
+   * A piece's rows: a tool on its own as a step with its details; a bundle
+   * unfolded while it runs and folded once it is done.
+   */
+  private itemLines(item: Item, final: boolean, context: FormatContext): Line[] {
+    if (item.kind === 'block') {
+      const { block } = item;
+      switch (block.kind) {
+        case 'line':
+          return lineBlockLines(block, context);
+        case 'thought':
+          return block.final
+            ? [formatThoughtRow(block.text, block.durationMs, context.width)]
+            : formatLiveThought(block.text, context.width, Math.floor(this.now() / SPINNER_INTERVAL_MS), this.colorDepth, block);
+        case 'message':
+          return [];
+      }
     }
+    const stepContext = { ...context, now: this.now() };
+    if (item.tools.length === 1) {
+      return formatStep(item.tools[0]!, stepContext);
+    }
+    const bundle = new Bundle(item.tools, !final);
+    return final ? bundle.folded(stepContext) : bundle.unfolded(stepContext);
   }
 
   /** The live rows under the blocks: plan, permission prompt and status. */
@@ -1027,6 +1062,10 @@ export class AgentView {
     return lines;
   }
 }
+
+/** Changes whenever anything in the piece does: block versions only grow, and a run only gains blocks. */
+const itemVersion = (item: Item): number =>
+  item.kind === 'block' ? item.block.version : item.tools.reduce((sum, tool) => sum + tool.version + 1, 0);
 
 const firstOption = (request: PermissionRequest, type: 'allow' | 'reject') =>
   request.options.find((option) => option.kind.startsWith(type));

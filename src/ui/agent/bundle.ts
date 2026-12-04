@@ -1,0 +1,174 @@
+import { formatTool } from './format.js';
+import { fitLine, lineWidth, seg, type Line, type Segment } from './lines.js';
+import { STEP } from './palette.js';
+import {
+  deepRow,
+  deltaSegments,
+  errorLines,
+  isRunning,
+  panelStepRow,
+  producingLines,
+  spread,
+  stepInfo,
+  stepOutcome,
+  stepTime,
+  type StepContext,
+} from './steps.js';
+import { toolStart, type ToolBlock } from './turn-model.js';
+
+/*
+ * A bundle: a run of consecutive tool calls (two or more), drawn as one
+ * piece. While it runs it is unfolded in the live region, a header and a
+ * row per step on a panel; once it is done it goes to scrollback folded,
+ * as one row that says what it did in words:
+ *
+ *   ▸ 5 steps  ran mkdir · read package.json · wrote isa.js, style.css    +272   37s
+ *
+ * Steps that failed are never hidden: their rows (and errors) follow the
+ * folded row.
+ */
+
+/** Steps shown in a running bundle at most; the earlier ones are counted. */
+export const MAX_LIVE_STEPS = 8;
+/** Cells left of a bundle's panel, and right of it. */
+const PANEL_INDENT = 2;
+/** The summary is not worth showing in fewer cells than this: the totals and time give way first. */
+const MIN_SUMMARY = 12;
+
+export interface BundleTotals {
+  readonly added: number;
+  readonly removed: number;
+  /** From the first step's start to the last one's end (or now). */
+  readonly ms: number;
+}
+
+export class Bundle {
+  /**
+   * `running`: the bundle is still in the live region, unfolded (a step
+   * runs, or another may join it).
+   */
+  constructor(readonly steps: readonly ToolBlock[], readonly running: boolean) {}
+
+  totals(context: StepContext): BundleTotals {
+    let added = 0;
+    let removed = 0;
+    let start = Infinity;
+    let end = -Infinity;
+    for (const step of this.steps) {
+      const info = stepInfo(step, context);
+      added += info.added;
+      removed += info.removed;
+      start = Math.min(start, toolStart(step));
+      end = Math.max(end, step.endedAt ?? context.now);
+    }
+    return { added, removed, ms: Math.max(0, end - start) };
+  }
+
+  /** Steps the user should still see once the bundle is folded: those that failed, were rejected, or were stopped. */
+  get unsettled(): ToolBlock[] {
+    return this.steps.filter((step) => stepOutcome(step) !== 'done');
+  }
+
+  /**
+   * What the steps did, in words: grouped by verb in the order each verb
+   * first appears, the names after it, groups set apart by a faint `·`.
+   */
+  summary(context: StepContext): Line {
+    const groups: Array<{ readonly verb: string; readonly names: string[] }> = [];
+    for (const step of this.steps) {
+      const info = stepInfo(step, context);
+      let group = groups.find((candidate) => candidate.verb === info.summaryVerb);
+      if (!group) {
+        group = { verb: info.summaryVerb, names: [] };
+        groups.push(group);
+      }
+      if (!group.names.includes(info.name)) {
+        group.names.push(info.name);
+      }
+    }
+    return groups.flatMap((group, index) => [
+      ...(index > 0 ? [seg(' · ', 'muted', { fg: STEP.faint })] : []),
+      ...(group.verb ? [seg(`${group.verb} `, 'muted')] : []),
+      seg(group.names.join(', ')),
+    ]);
+  }
+
+  /** The bundle done: one row, then the rows of steps that failed. */
+  folded(context: StepContext): Line[] {
+    const { width } = context;
+    const totals = this.totals(context);
+    const label: Line = [seg('▸', 'accent'), seg(` ${this.steps.length} steps`, undefined, { bold: true }), seg('  ')];
+
+    const count = (outcome: ReturnType<typeof stepOutcome>): number => this.steps.filter((step) => stepOutcome(step) === outcome).length;
+    const failed = count('failed');
+    const rejected = count('rejected');
+    const stopped = count('stopped');
+    const notes: Segment[] = [
+      ...(failed > 0 ? [seg(` · ${failed} failed`, 'error')] : []),
+      ...(rejected > 0 ? [seg(` · ${rejected} rejected`, 'muted')] : []),
+      ...(stopped > 0 ? [seg(` · ${stopped} stopped`, 'muted')] : []),
+    ];
+
+    const delta = deltaSegments(totals.added, totals.removed);
+    const time = seg(stepTime(totals.ms), 'muted');
+    // The totals give way first when the row is narrow, then the time.
+    const candidates: Line[] = [[...delta, ...(delta.length > 0 ? [seg('   ')] : []), time], [time], []];
+    const fixed = lineWidth(label) + lineWidth(notes);
+    const right = candidates.find((candidate) => width - fixed - lineWidth(candidate) - 2 >= MIN_SUMMARY) ?? [];
+    const room = Math.max(1, width - fixed - (right.length > 0 ? lineWidth(right) + 2 : 0));
+    const left: Line = [...label, ...fitLine(this.summary(context), room), ...notes];
+    const rows: Line[] = [spread(left, right, width, 0)];
+
+    const inner = panelWidth(width);
+    for (const step of this.unsettled) {
+      rows.push(indent(panelStepRow(step, context, inner)));
+      rows.push(...errorLines(step, context, inner).map(indent));
+    }
+    return rows;
+  }
+
+  /**
+   * The bundle unfolded: a header, then each step on a panel. A running
+   * step shows what it produces under it, a failed one its error.
+   * `openStep` (an index into the steps) shows that step's details too.
+   */
+  unfolded(context: StepContext, openStep?: number): Line[] {
+    const { width } = context;
+    const totals = this.totals(context);
+    const delta = deltaSegments(totals.added, totals.removed);
+    const header = spread(
+      [seg('▾', 'accent'), seg(` ${this.steps.length} steps${this.running ? ' so far' : ''}`, undefined, { bold: true })],
+      [...delta, ...(delta.length > 0 ? [seg('   ')] : []), seg(stepTime(totals.ms), 'muted')],
+      width,
+    );
+    const rows: Line[] = [header];
+    const inner = panelWidth(width);
+
+    // A long run shows its last steps while it runs: the live region is short.
+    const first = this.running ? Math.max(0, this.steps.length - MAX_LIVE_STEPS) : 0;
+    if (first > 0) {
+      rows.push(indent(deepRow([seg(`  ⋯ ${first} earlier step${first === 1 ? '' : 's'}`, 'muted')], inner)));
+    }
+    this.steps.forEach((step, index) => {
+      if (index < first) {
+        return;
+      }
+      rows.push(indent(panelStepRow(step, context, inner)));
+      if (index === openStep) {
+        const details = formatTool(step.tool, { ...context, width: inner }, { stopped: step.stopped, permission: step.permission }).slice(1);
+        rows.push(...details.map((line) => indent(deepRow(line, inner))));
+      } else if (isRunning(step)) {
+        rows.push(...producingLines(step, context, inner).map(indent));
+      }
+      if (index !== openStep) {
+        rows.push(...errorLines(step, context, inner).map(indent));
+      }
+    });
+    return rows;
+  }
+}
+
+/** The panel's width at `width` cells: an indent each side, but never too narrow to read. */
+const panelWidth = (width: number): number => Math.max(Math.min(width, 20), width - 2 * PANEL_INDENT);
+
+const indent = (line: Line): Line => [seg(' '.repeat(PANEL_INDENT)), ...line];

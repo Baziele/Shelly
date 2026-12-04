@@ -92,17 +92,17 @@ describe('UI demo in a real terminal', { timeout: 120_000 }, () => {
     assert.match(thoughts[1]!, /^✻ Thought (?:briefly|for \d+s) · Deciding on the fix$/);
     const order = [
       thoughts[0]!,
-      '✗ $ pnpm test',
+      /^✗ \$ Ran {6}pnpm test +\d+\.\ds$/,
+      /^▸ 3 steps {2}read Profile\.tsx, profile\.test\.ts · searched "fetchUser\(" +\d+\.\ds$/,
       thoughts[1]!,
-      '● Edit src/pages/Profile.tsx  +4 −1',
-      '● Write src/pages/NotFound.tsx  +16',
-      '● Edit src/profile/profile.test.ts  +8 −2',
-      '● $ pnpm test --filter profile',
-      '✓ 21s · 8 tools',
-    ].map((line) => lines.indexOf(line));
+      /^✓ ~ Edited {3}src\/pages\/Profile\.tsx +\+4 −1$/,
+      /^▸ 4 steps {2}ran ls, pnpm · wrote NotFound\.tsx · edited profile\.test\.ts +\+24 −2 {3}\d+\.\ds$/,
+      /^✓ 21s · 9 tools$/,
+    ].map((pattern) => lines.findIndex((line) => (typeof pattern === 'string' ? line === pattern : pattern.test(line))));
     assert.ok(order.every((index) => index > 0), lines.join('\n'));
     assert.deepEqual(order, [...order].sort((a, b) => a - b));
-    assert.equal(lines.at(-1), '✓ 21s · 8 tools');
+    assert.equal(lines.at(-1), '✓ 21s · 9 tools');
+    assert.ok(!lines.some((line) => /▾|so far/.test(line)), `a running bundle's header left behind:\n${lines.join('\n')}`);
   });
 
   it('streams a long answer past the bottom of a narrow screen into complete scrollback', async () => {
@@ -138,8 +138,9 @@ describe('UI demo in a real terminal', { timeout: 120_000 }, () => {
     const run = await runDemo('permission-flow', { cols: 80, rows: 24 });
     assertClean(run);
     const lines = contentLines(run);
-    assert.ok(lines.includes('● $ rm -rf dist · allowed once'), lines.join('\n'));
-    assert.ok(lines.includes('✗ Delete package-lock.json · rejected'));
+    const folded = lines.findIndex((line) => /^▸ 2 steps {2}ran rm · deleted package-lock\.json · 1 rejected +\d+\.\ds$/.test(line));
+    assert.ok(folded > 0, lines.join('\n'));
+    assert.match(lines[folded + 1] ?? '', /^ {3}✗ {2}• Deleted {2}package-lock\.json +rejected$/);
     assert.ok(!lines.some((line) => line.includes('wants to')));
   });
 
@@ -151,7 +152,7 @@ describe('UI demo in a real terminal', { timeout: 120_000 }, () => {
     assert.deepEqual(failed.slice(end + 2).filter((line) => line.trim() !== ''), [], 'nothing after the hint but the blank row');
     const stopped = contentLines(await runDemo('cancelled-turn', { cols: 80, rows: 24 }));
     assert.match(stopped.at(-1)!, /^◼ Stopped · \d+s$/);
-    assert.ok(stopped.includes('◼ Write README.md'), 'the tool that never ran shows as stopped');
+    assert.ok(stopped.some((line) => /^◼ \+ Wrote {4}README\.md +stopped$/.test(line)), `the tool that never ran shows as stopped:\n${stopped.join('\n')}`);
   });
 
   it('prints a past exchange as history', async () => {

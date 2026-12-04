@@ -78,6 +78,24 @@ export const DIFF = {
   removeSign: rgb('#e06c75'),
 } as const;
 
+/**
+ * Tool steps and bundles. A step's kind glyph has its own colour (a tone
+ * stands in for it below 256 colours); a bundle's steps sit on a panel, and
+ * what a running step produces on a deeper one. Panels are soft tints, so
+ * they are dropped on 16-colour terminals.
+ */
+export const STEP = {
+  panel: tint('#0e1015', 233),
+  panelDeep: tint('#08090c', 232),
+  /** Separators between the groups of a bundle's summary. */
+  faint: rgb('#4a4a4a'),
+  execute: rgb('#e0a36b'),
+  read: rgb('#6cb0f0'),
+  write: rgb('#7ec699'),
+  edit: rgb('#e5c07b'),
+  search: rgb('#56b6c2'),
+} as const;
+
 /** A colour as drawn: RGB, or (a number) an entry of the 256-colour palette. */
 export type ResolvedColor = Rgb | number;
 
