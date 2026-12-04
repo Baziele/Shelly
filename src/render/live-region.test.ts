@@ -292,6 +292,10 @@ describe('LiveRegion: which live row is on a screen row', () => {
       [[], ['l1', 'l2']],
       [['c1', 'c2', 'c3'], ['m0', 'm1', 'm2', 'm3', 'm4', 'm5']],
       [[], ['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6']],
+      // Shrinks while at the bottom of the screen, then grows back into the rows it left.
+      [[], ['m0', 'm1', 'm2']],
+      [[], ['m0']],
+      [[], ['m0', 'm1', 'm2', 'm3', 'm4', 'm5']],
       [['m0', 'm1'], ['m2', 'm3']],
     ];
     for (const [index, [commit, live]] of steps.entries()) {
