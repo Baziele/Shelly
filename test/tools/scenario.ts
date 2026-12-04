@@ -142,7 +142,8 @@ export class ScenarioDriver {
     useModernWidths(this.terminal);
     const [program, ...args] = options.command ?? [process.execPath, '--experimental-ffi', '--no-warnings', '--import', TSX, ENTRY];
     this.child = pty.spawn(program!, args, {
-      name: 'xterm-256color',
+      // node-pty sets TERM to this name, whatever `env` says: a test's own TERM (a 16-colour one, say) goes here.
+      name: options.env?.TERM ?? 'xterm-256color',
       cols,
       rows,
       cwd: options.cwd ?? this.home,
