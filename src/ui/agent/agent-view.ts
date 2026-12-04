@@ -22,6 +22,7 @@ import {
   UNKNOWN_AGENT,
   type FormatContext,
 } from './format.js';
+import { resolveDiffLayout, type DiffLayout, type DiffLayoutSetting } from './diff-view.js';
 import { parseKeys, PasteFilter, type Key } from './keys.js';
 import { fitLine, oneLine, seg, type Line } from './lines.js';
 import { createMarkdownStyle, MessageView, type StableSplit } from './message-view.js';
@@ -43,6 +44,8 @@ export interface AgentViewOptions {
   readonly now?: () => number;
   /** Timers for the spinner, the Esc hold and the resize fallback; tests pass fake ones. */
   readonly timers?: Partial<ViewTimers>;
+  /** How edits are laid out (the `ui.diffLayout` setting); `auto` when not given. */
+  readonly diffLayout?: DiffLayoutSetting;
 }
 
 export interface ViewTimers {
@@ -143,6 +146,7 @@ export class AgentView {
   private readonly now: () => number;
   /** The agent's name as shown: it comes from config or the daemon, so it is sanitized. */
   private agentName: string;
+  private diffLayoutSetting: DiffLayoutSetting;
 
   private state: State = 'created';
   /** Runs once start() has: what a finish() waiting for it to begin needs. */
@@ -193,6 +197,7 @@ export class AgentView {
     };
     this.pastes = new PasteFilter(this.now);
     this.agentName = oneLine(options.agentName) || UNKNOWN_AGENT;
+    this.diffLayoutSetting = options.diffLayout ?? 'auto';
     this.bufferRows = this.baseBufferRows();
     this.laidOutSize = { ...host.size };
     this.headless = HeadlessRenderer.create({ width: host.size.cols, height: this.bufferRows });
@@ -244,6 +249,41 @@ export class AgentView {
       this.timers.clearInterval(this.spinnerTimer);
     }
     this.schedule();
+  }
+
+  /** How edits are laid out, as set: `auto`, `unified` or `split`. */
+  get diffLayout(): DiffLayoutSetting {
+    return this.diffLayoutSetting;
+  }
+
+  /** The layout edits are drawn in now, at the terminal's width. */
+  get effectiveDiffLayout(): DiffLayout {
+    return resolveDiffLayout(this.diffLayoutSetting, this.host.size.cols);
+  }
+
+  /**
+   * Lay edits out another way from now on. What is still on screen (the live
+   * region) is drawn again in the new layout; rows already in scrollback stay
+   * as they were drawn.
+   */
+  setDiffLayout(layout: DiffLayoutSetting): void {
+    if (layout === this.diffLayoutSetting) {
+      return;
+    }
+    this.diffLayoutSetting = layout;
+    for (const view of this.views.values()) {
+      if (view.kind === 'text') {
+        view.syncedVersion = -1;
+      }
+    }
+    this.schedule();
+  }
+
+  /** Switch to the other layout than the one edits are drawn in now; returns it. */
+  toggleDiffLayout(): DiffLayout {
+    const next = this.effectiveDiffLayout === 'split' ? 'unified' : 'split';
+    this.setDiffLayout(next);
+    return next;
   }
 
   /** The agent turned out to be another than the view was made for (it was not known yet). */
@@ -659,14 +699,14 @@ export class AgentView {
       }
     }
 
-    this.extras.content = toStyledText(this.extraLines(context));
+    this.extras.content = toStyledText(this.extraLines(context), this.colorDepth);
   }
 
   private createView(block: Block): BlockView {
     const renderer = this.headless.renderer;
     const base = { key: block.key, syncedFinal: false, syncedVersion: -1, syncedWidth: -1, syncedSpinner: '' };
     if (block.kind === 'message') {
-      const message = new MessageView(renderer, this.style, { codeMarks: this.colorDepth === 'none' });
+      const message = new MessageView(renderer, this.style, { codeMarks: this.colorDepth === 'none', colorDepth: this.colorDepth });
       return { ...base, kind: 'message', root: message.root, message };
     }
     const root = new BoxRenderable(renderer, { flexDirection: 'column', width: '100%', flexShrink: 0 });
@@ -687,7 +727,7 @@ export class AgentView {
       const animated = block.kind === 'tool' && block.tool.status === 'in_progress' && !block.stopped;
       const spinnerChanged = animated && view.syncedSpinner !== context.spinner;
       if (view.syncedVersion !== block.version || view.syncedWidth !== context.width || spinnerChanged) {
-        view.text.content = toStyledText(this.blockLines(block, context));
+        view.text.content = toStyledText(this.blockLines(block, context), this.colorDepth);
       }
     }
     view.syncedFinal = block.final;
@@ -902,6 +942,7 @@ export class AgentView {
       width: this.host.size.cols,
       agentName: this.agentName,
       spinner: spinnerFrame(this.now()),
+      diffLayout: this.diffLayoutSetting,
     };
   }
 
