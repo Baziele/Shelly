@@ -20,6 +20,10 @@ export const DEFAULT_UI_SETTINGS: UiSettings = { diffLayout: 'auto' };
 
 /** The UI settings in `shellyHome`'s config. Never throws. */
 export const readUiSettings = (shellyHome: string): UiSettings => {
+  // No home: a relative `config.json` would be whatever the current directory holds.
+  if (!shellyHome) {
+    return DEFAULT_UI_SETTINGS;
+  }
   let config: unknown;
   try {
     config = JSON.parse(readFileSync(join(shellyHome, 'config.json'), 'utf8'));

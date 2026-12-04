@@ -23,4 +23,17 @@ describe('UI settings', () => {
       rmSync(home, { recursive: true, force: true });
     }
   });
+
+  it('reads nothing without a Shelly home, not a config.json in the current directory', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'shelly-ui-settings-cwd-'));
+    const before = process.cwd();
+    try {
+      writeFileSync(join(dir, 'config.json'), JSON.stringify({ ui: { diffLayout: 'split' } }));
+      process.chdir(dir);
+      assert.deepEqual(readUiSettings(''), { diffLayout: 'auto' });
+    } finally {
+      process.chdir(before);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
