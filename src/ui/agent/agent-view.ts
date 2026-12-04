@@ -501,6 +501,10 @@ export class AgentView {
   /** ↑↓ move the focus over what can be opened; ⏎ opens or closes it, → opens, ← closes. */
   private handleFoldKey(key: Key): boolean {
     const items = this.foldables();
+    if ((key.name === 'enter' || key.name === 'right') && !this.focusOpens()) {
+      // A step with nothing more to show: there is nothing to open.
+      return true;
+    }
     let used: boolean;
     switch (key.name) {
       case 'up':
@@ -526,6 +530,17 @@ export class AgentView {
     }
     // Nothing to move over or act on: the key is not the view's (it goes to the shell after the turn).
     return used;
+  }
+
+  /** Whether what is focused has something to show: always, but for a bundle's step with no details. */
+  private focusOpens(): boolean {
+    const focus = this.folding.focus;
+    if (focus?.step === undefined) {
+      return true;
+    }
+    const item = this.model.items().find((candidate) => candidate.key === focus.key);
+    const step = item?.kind === 'tools' ? item.tools[focus.step] : undefined;
+    return step !== undefined && (this.folding.openStep(focus.key) === focus.step || hasDetails(step));
   }
 
   /** What can be opened and closed in the live region, top to bottom, as last drawn. */
@@ -1323,7 +1338,7 @@ export class AgentView {
     const focused = this.folding.focus !== undefined;
     return [
       ...(items.length > 0 ? [{ text: '↑↓ select', short: '↑↓', priority: 5 }] : []),
-      ...(focused ? [{ text: this.folding.focusedOpen(items) ? '⏎ close' : '⏎ open', short: '⏎', priority: 3 }] : []),
+      ...(focused && this.focusOpens() ? [{ text: this.folding.focusedOpen(items) ? '⏎ close' : '⏎ open', short: '⏎', priority: 3 }] : []),
       ...(this.editOnScreen()
         ? [{ text: `tab ${this.effectiveDiffLayout === 'split' ? 'unified' : 'split'}`, short: 'tab', priority: 4 }]
         : []),
@@ -1381,6 +1396,19 @@ export class AgentView {
     return lines;
   }
 }
+
+/** Whether a step has details to show under it (as formatTool draws them): a diff, a command's output, an error. */
+const hasDetails = (step: ToolBlock): boolean => {
+  const { tool } = step;
+  if (tool.content.some((content) => content.type === 'diff')) {
+    return true;
+  }
+  if (tool.kind === 'execute' && tool.content.some((content) => content.type === 'text' && content.text.trim() !== '')) {
+    return true;
+  }
+  const rejected = step.permission === null || (step.permission?.startsWith('reject') ?? false);
+  return tool.status === 'failed' && !rejected;
+};
 
 /**
  * How a piece shows when the user has not opened or closed it: a running

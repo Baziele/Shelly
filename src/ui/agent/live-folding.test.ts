@@ -118,6 +118,11 @@ describe('AgentView: opening and closing while the turn runs', { timeout: 30_000
     assert.equal(count(await term.screen(), /◎ Read +src\/[ab]\.ts/), 2);
     key(view, 'down');
     await screenHas(term, new RegExp(`^${FOCUS_MARK} +✓ +◎ Read +src/a\\.ts`));
+    assert.doesNotMatch(await statusLine(term), /⏎/, 'a read with nothing to show does not open');
+    const rows = view.liveRowCount;
+    key(view, 'enter');
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.equal(view.liveRowCount, rows);
     key(view, 'left');
     key(view, 'left');
     await screenHas(term, new RegExp(`^${FOCUS_MARK}▸ 2 steps`));
