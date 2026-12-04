@@ -50,6 +50,25 @@ const foldable: Step[] = [
   { type: 'wait', ms: 600_000 },
 ];
 
+/**
+ * Thinking between tool calls, as agents do: thought, tool, thought, tool,
+ * thought, tool, then the answer (`interleave thinking`). All of it but the
+ * answer is one bundle.
+ */
+const interleaved: Step[] = [
+  { type: 'thought', text: '**Looking around**\n\nFirst, what is in the project.', charsPerTick: 8, tickMs: 30 },
+  { type: 'tool_call', id: 'ls-1', title: 'Run `ls src`', kind: 'execute', status: 'in_progress' },
+  { type: 'wait', ms: 300 },
+  { type: 'tool_update', id: 'ls-1', status: 'completed', content: [{ type: 'content', content: { type: 'text', text: Array.from({ length: 30 }, (_, i) => `file-${i}.ts`).join('\n') } }] },
+  { type: 'thought', text: '**Reading the entry point**\n\nThe greeting lives in greet.ts.', charsPerTick: 8, tickMs: 30 },
+  ...done('read-2', 'Read src/greet.ts', 'read', { locations: [{ path: `${ROOT}/src/greet.ts` }], content: [{ type: 'content', content: { type: 'text', text: 'export const greet = (name) => `Hello ${name}`;\n' } }] }),
+  { type: 'thought', text: '**Adding the comma**\n\nA one-character edit to the template string, then the tests, then done.', charsPerTick: 2, tickMs: 40 },
+  { type: 'tool_call', id: 'edit-2', title: 'Edit src/greet.ts', kind: 'edit', status: 'in_progress', locations: [{ path: `${ROOT}/src/greet.ts`, line: 1 }], content: [{ type: 'diff', path: `${ROOT}/src/greet.ts`, oldText: 'export const greet = (name) => `Hello ${name}`;\n', newText: 'export const greet = (name) => `Hello, ${name}`;\n' }] },
+  { type: 'wait', ms: 1500 },
+  { type: 'tool_update', id: 'edit-2', status: 'completed' },
+  { type: 'message', text: 'Added the comma to the greeting.' },
+];
+
 export default defineScenario({
   ...base,
   name: 'e2e',
@@ -63,6 +82,7 @@ export default defineScenario({
     { match: 'long', script: [{ type: 'message', text: `Here it is:\n\n${longLines}\n\nThat was all of it.`, charsPerTick: 400, tickMs: 20 }] },
     { match: 'slow', script: slowWork },
     { match: 'unfold me please', script: foldable },
+    { match: 'interleave thinking', script: interleaved },
     { match: 'marathon', script: work(7000) },
     // Refuses the prompt as ACP's authRequired, as a signed-out agent does.
     { match: 'pretend signed out', script: [{ type: 'error', code: -32000, message: 'Authentication required' }] },

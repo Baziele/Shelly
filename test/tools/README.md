@@ -23,6 +23,7 @@ pnpm scenario test/tools/scenarios/agent.scenario.ts     # input, markdown, tool
 pnpm scenario test/tools/scenarios/fast.scenario.ts      # a command on the line, an answer, an error, Ctrl+]
 pnpm scenario test/tools/scenarios/threads.scenario.ts   # slash popup, /threads with history, /mode, /agent, /context, /help
 pnpm scenario test/tools/scenarios/folding.scenario.ts   # opening and closing a turn's bundle, step and thought while it runs (SCENARIO_NO_COLOR=1: without colour)
+pnpm scenario test/tools/scenarios/bundle-run.scenario.ts # thoughts between tool calls: one bundle, a thought streaming in it, folded after the answer
 ```
 
 `scripts/client-bench.ts` measures startup, `::` to the input, Enter to first feedback and the client's memory over many turns (`--entry` compares another checkout). `SHELLY_REAL_AGENTS=1 node --experimental-ffi --no-warnings --import tsx --test test/e2e/real-agents.e2e.ts` runs a handful of real requests (Claude Code on haiku, real fast mode, OpenCode on a free model).
