@@ -54,6 +54,8 @@ export class HostTerminal {
   /** Shelly turned mouse reporting on (the `ui.mouse` setting, while a turn is shown). */
   private mouse = false;
   private mouseOffAt = 0;
+  /** Half a mouse report given up on (see deliverOrHold): its rest, should it come late, is not input either. */
+  private droppedMouseStart: { text: string; until: number } | undefined;
 
   constructor(
     private readonly input: NodeJS.ReadStream = process.stdin,
@@ -129,6 +131,7 @@ export class HostTerminal {
       clearTimeout(this.partialReport.timer);
       this.partialReport = undefined;
     }
+    this.droppedMouseStart = undefined;
     this.expectedLateReplies = { count: 0, until: 0, position: undefined };
   }
 
@@ -205,6 +208,7 @@ export class HostTerminal {
       text = this.partialReport.text + text;
       this.partialReport = undefined;
     }
+    text = this.dropLateMouseRest(text);
     if (this.mouse) {
       // Reports go on by themselves, ahead of the rest: input the view hands back (a paste, keys
       // typed ahead) goes to the shell later, and must not carry a report with it.
@@ -255,6 +259,17 @@ export class HostTerminal {
     }
     this.deliverOrHold(text);
   };
+
+  /** The rest of a mouse report whose start was dropped, arriving late at the start of `text`, taken out. */
+  private dropLateMouseRest(text: string): string {
+    const dropped = this.droppedMouseStart;
+    this.droppedMouseStart = undefined;
+    if (!dropped || Date.now() > dropped.until) {
+      return text;
+    }
+    const whole = /^\u001b\[<\d+;\d+;\d+[Mm]/.exec(dropped.text + text);
+    return whole && whole[0].length > dropped.text.length ? text.slice(whole[0].length - dropped.text.length) : text;
+  }
 
   /** Mouse reports may arrive: reporting is on, or was turned off moments ago. */
   private watchingMouse(): boolean {
@@ -346,7 +361,8 @@ export class HostTerminal {
         timer: setTimeout(() => {
           this.partialReport = undefined;
           if (mouse) {
-            // The rest never came: a broken report, not a key.
+            // The rest has not come: not a key, so not the shell's. Its rest, if it comes late, goes too.
+            this.droppedMouseStart = { text: start, until: Date.now() + LATE_MOUSE_MS };
             return;
           }
           // Nothing followed: it was input after all.

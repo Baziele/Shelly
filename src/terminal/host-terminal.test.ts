@@ -346,6 +346,17 @@ describe('HostTerminal mouse reporting', () => {
     assert.deepEqual(typed, ['x', 'y']);
   });
 
+  it('drops the rest of a report that comes after its start was given up on, and only that', async () => {
+    const { host, typed, answer } = fakeTerminal();
+    host.setMouseReporting(true);
+    await answer('\u001b[<0;12');
+    await sleep(80);
+    await answer(';5Mz');
+    await answer('1;2M');
+    host.stop();
+    assert.deepEqual(typed, ['z', '1;2M']);
+  });
+
   it('leaves reports alone when Shelly never turned it on (an app in the shell may use the mouse)', async () => {
     const { host, typed, answer } = fakeTerminal();
     await answer('\u001b[<0;3;4M');
