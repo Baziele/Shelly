@@ -3,7 +3,7 @@
   "cwd": "/home/dev/acme-web",
   "home": "/home/dev",
   "kind": "agent",
-  "description": "Tests run and fail, files are read and searched, an edit with a diff, tests pass, notices.",
+  "description": "Tests run and fail, files are read and searched, edits (unified, then split) and a new file, tests pass, notices.",
   "prompt": "run the tests and fix what fails",
   "steps": [
     {
@@ -339,13 +339,118 @@
           "title": "Edit /home/dev/acme-web/src/pages/Profile.tsx",
           "kind": "edit",
           "status": "completed",
-          "locations": [],
+          "locations": [
+            {
+              "path": "/home/dev/acme-web/src/pages/Profile.tsx",
+              "line": 38
+            }
+          ],
           "content": [
             {
               "type": "diff",
               "path": "/home/dev/acme-web/src/pages/Profile.tsx",
               "oldText": "export async function Profile({ id }: Props) {\n  const user = await fetchUser(id);\n  return <ProfileCard user={user} />;\n}\n",
-              "newText": "export async function Profile({ id }: Props) {\n  const user = await fetchUser(id);\n  if (!user) {\n    return <NotFound />;\n  }\n  return <ProfileCard user={user} />;\n}\n",
+              "newText": "export async function Profile({ id }: Props) {\n  const user = await fetchUser(id);\n  if (!user) {\n    return <NotFound id={id} />;\n  }\n  return <ProfileCard user={user} showEmail={false} />;\n}\n",
+              "truncated": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "after": 300,
+      "event": {
+        "type": "tool.updated",
+        "turnId": "t1",
+        "tool": {
+          "id": "tc7",
+          "title": "Write /home/dev/acme-web/src/pages/NotFound.tsx",
+          "kind": "edit",
+          "status": "in_progress",
+          "locations": [
+            {
+              "path": "/home/dev/acme-web/src/pages/NotFound.tsx",
+              "line": null
+            }
+          ],
+          "content": []
+        }
+      }
+    },
+    {
+      "after": 400,
+      "event": {
+        "type": "tool.updated",
+        "turnId": "t1",
+        "tool": {
+          "id": "tc7",
+          "title": "Write /home/dev/acme-web/src/pages/NotFound.tsx",
+          "kind": "edit",
+          "status": "completed",
+          "locations": [
+            {
+              "path": "/home/dev/acme-web/src/pages/NotFound.tsx",
+              "line": null
+            }
+          ],
+          "content": [
+            {
+              "type": "diff",
+              "path": "/home/dev/acme-web/src/pages/NotFound.tsx",
+              "oldText": null,
+              "newText": "import { Link } from 'react-router-dom';\nimport styles from './NotFound.module.css';\n\n/** Shown for a profile id nobody has. */\nexport function NotFound({ id }: { id: string }) {\n  return (\n    <section className={styles.notFound}>\n      <h1>No such user</h1>\n      <p>\n        Nobody has the id <code>{id}</code>. They may have deleted their\n        account, or the link may be mistyped.\n      </p>\n      <Link to=\"/\" className=\"button\">Back home</Link>\n    </section>\n  );\n}\n",
+              "truncated": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "after": 100,
+      "diffLayout": "split"
+    },
+    {
+      "after": 300,
+      "event": {
+        "type": "tool.updated",
+        "turnId": "t1",
+        "tool": {
+          "id": "tc8",
+          "title": "Edit /home/dev/acme-web/src/profile/profile.test.ts",
+          "kind": "edit",
+          "status": "in_progress",
+          "locations": [
+            {
+              "path": "/home/dev/acme-web/src/profile/profile.test.ts",
+              "line": null
+            }
+          ],
+          "content": []
+        }
+      }
+    },
+    {
+      "after": 500,
+      "event": {
+        "type": "tool.updated",
+        "turnId": "t1",
+        "tool": {
+          "id": "tc8",
+          "title": "Edit /home/dev/acme-web/src/profile/profile.test.ts",
+          "kind": "edit",
+          "status": "completed",
+          "locations": [
+            {
+              "path": "/home/dev/acme-web/src/profile/profile.test.ts",
+              "line": 22
+            }
+          ],
+          "content": [
+            {
+              "type": "diff",
+              "path": "/home/dev/acme-web/src/profile/profile.test.ts",
+              "oldText": "  it('renders the user card', async () => {\n    mockUser({ id: '1', name: 'Ada' });\n    render(await Profile({ id: '1' }));\n    expect(screen.getByText('Ada')).toBeVisible();\n  });\n});\n",
+              "newText": "  it('renders the user card', async () => {\n    mockUser({ id: '1', name: 'Ada Lovelace' });\n    render(await Profile({ id: '1' }));\n    expect(screen.getByText('Ada Lovelace')).toBeVisible();\n  });\n\n  it('shows NotFound for an unknown user', async () => {\n    mockUser(undefined);\n    render(await Profile({ id: '404' }));\n    expect(screen.getByText('No such user')).toBeVisible();\n  });\n});\n",
               "truncated": false
             }
           ]
