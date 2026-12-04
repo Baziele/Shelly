@@ -86,10 +86,12 @@ describe('AgentView', { timeout: 30_000 }, () => {
       '● Read src/profile/profile.test.ts · 40 lines',
       '● grep -rn "fetchUser(" src · 3 results',
       '· Context compacted: 48k tokens → 12k',
-      '● Edit src/pages/Profile.tsx  +3',
+      '● Edit src/pages/Profile.tsx  +4 −1',
+      '● Write src/pages/NotFound.tsx  +16',
+      '● Edit src/profile/profile.test.ts  +8 −2',
       '● $ pnpm test --filter profile',
       '! Settings.tsx also calls fetchUser() without a check; not changed.',
-      '✓ 21s · 6 tools',
+      '✓ 21s · 8 tools',
     ];
     const positions = expected.map((line) => lines.indexOf(line));
     assert.ok(positions.every((position) => position >= 0), `missing rows:\n${lines.join('\n')}`);
@@ -114,6 +116,41 @@ describe('AgentView', { timeout: 30_000 }, () => {
     current?.destroy();
     const sixteen = await play('tool-heavy', 80, 24, 'ansi16');
     assert.ok(!/\u001b\[[0-9;]*[34]8;[25];/.test(sixteen.term.output()), 'an extended colour was written');
+    assert.ok(!/\u001b\[(?:\d+;)*(?:4[0-7]|10[0-7])[;m]/.test(sixteen.term.output()), 'a diff tint was painted as a base colour');
+  });
+
+  it('tints diffs at 256 colours, unified then split as the turn switches layout', async () => {
+    const { term } = await play('tool-heavy', 100, 30, 'ansi256');
+    assert.match(term.output(), /\u001b\[[0-9;]*48;5;\d+m/, 'a tinted row');
+    const lines = await term.allLines();
+    const unified = lines.find((line) => line.includes('return <ProfileCard user={user} />'));
+    assert.match(unified ?? '', /^ {2}40 - {3}return <ProfileCard/, lines.join('\n'));
+    const split = lines.find((line) => line.includes("name: 'Ada' });"));
+    assert.match(split ?? '', /^ {3}23 - .*│ 23 \+ .*Ada Lovelac/, lines.join('\n'));
+  });
+
+  it('draws a live edit again when Tab switches the layout', async () => {
+    const { term, view } = await setup(140, 30, 'fix it');
+    view.apply(event({ type: 'turn.started', text: 'fix it', at: clock() }));
+    view.apply(event({
+      type: 'tool.updated',
+      tool: {
+        id: 'e1', title: 'Edit /home/dev/acme-web/a.ts', kind: 'edit', status: 'in_progress', locations: [],
+        content: [{ type: 'diff', path: '/home/dev/acme-web/a.ts', oldText: 'const a = 1;\n', newText: 'const a = 2;\n', truncated: false }],
+      },
+    }));
+    assert.equal(view.effectiveDiffLayout, 'split', 'auto at 140 columns');
+    const isSplit = (lines: string[]): boolean => lines.some((line) => /^ {4}1 - const a = 1; +│ {2}1 \+ const a = 2;/.test(line));
+    const split = await eventually(() => term.allLines(), isSplit);
+    assert.ok(isSplit(split), split.join('\n'));
+    assert.ok(split.some((line) => line.includes('tab unified')), `the status line offers the switch:\n${split.join('\n')}`);
+    assert.equal(view.handleInput('\t'), true, 'Tab is the view\'s while an edit is on screen');
+    assert.equal(view.diffLayout, 'unified');
+    const isUnified = (lines: string[]): boolean =>
+      lines.some((line) => /^ {3}1 \+ const a = 2;$/.test(line.trimEnd())) && !lines.some((line) => line.includes('│'));
+    const unified = await eventually(() => term.allLines(), isUnified);
+    assert.ok(isUnified(unified), unified.join('\n'));
+    assert.equal(view.toggleDiffLayout(), 'split', 'and back');
   });
 
   it('answers a permission prompt from the keyboard and folds the answer into its tool', async () => {

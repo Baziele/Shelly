@@ -6,6 +6,7 @@
  *   pnpm demo tool-heavy         play one
  *   pnpm demo --all              play them all, one after another
  *   pnpm demo long-answer --speed 2
+ *   pnpm demo tool-heavy --diff-layout split    lay edits out as unified, split or auto (the default)
  *
  * Agent sequences accept your keys as a real turn would: answer permission
  * prompts, press esc to background, ctrl-c to stop. Resize the window
@@ -18,6 +19,7 @@ import { detectColorDepth } from '../src/render/sgr.js';
 import { ansi } from '../src/terminal/ansi.js';
 import { HostTerminal } from '../src/terminal/host-terminal.js';
 import { AgentView } from '../src/ui/agent/agent-view.js';
+import { parseDiffLayout } from '../src/ui/agent/diff-view.js';
 import { renderHistory } from '../src/ui/agent/history.js';
 import { renderAnswer } from '../src/ui/agent/static-render.js';
 import { InlineOverlay } from '../src/ui/inline-overlay.js';
@@ -26,7 +28,10 @@ import { fixtureEvents, fixtureNames, loadFixture, timeline, type Fixture } from
 const args = process.argv.slice(2);
 const speedFlag = args.indexOf('--speed');
 const speed = speedFlag >= 0 ? Number(args[speedFlag + 1]) || 1 : 1;
-const names = args.includes('--all') ? fixtureNames() : args.filter((arg, index) => !arg.startsWith('--') && index !== speedFlag + 1);
+const layoutFlag = args.indexOf('--diff-layout');
+const diffLayout = parseDiffLayout(layoutFlag >= 0 ? args[layoutFlag + 1] : undefined);
+const flagValues = new Set([speedFlag + 1, layoutFlag + 1].filter((index) => index > 0));
+const names = args.includes('--all') ? fixtureNames() : args.filter((arg, index) => !arg.startsWith('--') && !flagValues.has(index));
 
 if (names.length === 0) {
   console.log('Sequences (pnpm demo <name> [--speed N], or --all):\n');
@@ -57,7 +62,7 @@ host.start((data) => {
 
 const playAgent = async (fixture: Fixture): Promise<void> => {
   host.write(`${promptFor(fixture)}\u001b[1;35m::\u001b[0m ${fixture.prompt}\r\n`);
-  const view = new AgentView(host, colorDepth, { agentName: fixture.agent, cwd: fixture.cwd, home: fixture.home });
+  const view = new AgentView(host, colorDepth, { agentName: fixture.agent, cwd: fixture.cwd, home: fixture.home, diffLayout });
   view.onAction((action) => {
     if (action.type === 'cancel') {
       // A real daemon would end the turn as cancelled shortly after.
@@ -88,6 +93,8 @@ const playAgent = async (fixture: Fixture): Promise<void> => {
         await sleep(10);
       }
       view.handleInput(action.keys);
+    } else if (action.type === 'diff-layout') {
+      view.setDiffLayout(action.layout);
     }
   }
   await view.finish();

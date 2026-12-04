@@ -7,6 +7,7 @@ import {
   type MarkdownBlock,
   type Renderable,
 } from '@opentui/core';
+import type { ColorDepth } from '../../render/sgr.js';
 import { theme } from '../theme.js';
 import { sanitizeTerminalText } from '../../render/sanitize.js';
 import { highlightCodeLine } from './code-highlight.js';
@@ -74,13 +75,20 @@ export class MessageView {
   private rawText = '';
   private readonly codeBlocks = new Map<number, CodeBlockView>();
   private readonly codeMarks: boolean;
+  private readonly colorDepth: ColorDepth | undefined;
 
   /**
    * `codeMarks`: keep the backticks around inline code. Without colour
    * (NO_COLOR), they are the only way to tell code from prose.
+   * `colorDepth`: which of the code blocks' syntax colours to keep (see `resolveColors`).
    */
-  constructor(private readonly renderer: CliRenderer, style: SyntaxStyle, { codeMarks = false }: { codeMarks?: boolean } = {}) {
+  constructor(
+    private readonly renderer: CliRenderer,
+    style: SyntaxStyle,
+    { codeMarks = false, colorDepth }: { codeMarks?: boolean; colorDepth?: ColorDepth } = {},
+  ) {
     this.codeMarks = codeMarks;
+    this.colorDepth = colorDepth;
     this.root = new BoxRenderable(renderer, { flexDirection: 'column', width: '100%', flexShrink: 0 });
     this.markdown = new MarkdownRenderable(renderer, {
       syntaxStyle: style,
@@ -223,7 +231,7 @@ export class MessageView {
     }
     const language = (block.lang ?? '').toLowerCase();
     const code = sanitizeText(block.text).replace(/\n$/, '');
-    view.text.content = toStyledText((code === '' ? [''] : code.split('\n')).map((line) => highlightCodeLine(line, language)));
+    view.text.content = toStyledText((code === '' ? [''] : code.split('\n')).map((line) => highlightCodeLine(line, language)), this.colorDepth);
     return view.box;
   }
 }

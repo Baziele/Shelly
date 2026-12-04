@@ -28,4 +28,4 @@ export const errorText = (text: string, depth: ColorDepth): string =>
   linesText([[seg('✗ ', 'error'), seg(oneLine(text), 'error')]], depth);
 
 export const linesText = (lines: readonly Line[], depth: ColorDepth): string =>
-  rowsToText(lines.map(lineToPaintRow), depth);
+  rowsToText(lines.map((line) => lineToPaintRow(line, depth)), depth);

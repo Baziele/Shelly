@@ -20,6 +20,7 @@ import { agentPickerItems, modePickerItems, threadPickerItems, turnedOffReason }
 import { fallbackAgentName } from '../protocol/agent-names.js';
 import { truncateEnd } from '../render/text-width.js';
 import { readKnownAgents, writeKnownAgents } from './agent-cache.js';
+import { readUiSettings } from './ui-settings.js';
 import type { DaemonClient } from './daemon-client.js';
 import type { Claim, FlowHost, OpenInput } from './flow-host.js';
 import { buildPromptContext, newestCommandId } from './prompt-context.js';
@@ -517,7 +518,8 @@ export class AgentSession {
   /** A view drawn under `hold`, listening to the user from its first moment. */
   private showView(hold: Hold, agentName: string): Output {
     const { terminal, colorDepth } = this.host;
-    const view = new AgentView(terminal, colorDepth, { agentName, cwd: this.host.cwd(), home: this.host.home });
+    const { diffLayout } = readUiSettings(this.host.shellyHome);
+    const view = new AgentView(terminal, colorDepth, { agentName, cwd: this.host.cwd(), home: this.host.home, diffLayout });
     const output: Output = { view, hold, target: undefined, live: undefined, cancelled: false, backgrounded: false };
     this.view = view;
     hold.keys = (data) => view.handleInput(data);

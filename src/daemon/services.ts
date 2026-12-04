@@ -53,9 +53,21 @@ export const AgentSettings = Schema.Struct({
 });
 export type AgentSettings = typeof AgentSettings.Type;
 
+/**
+ * How the terminal client draws things. The client reads these itself (see
+ * src/client/ui-settings.ts); values are plain strings here so a typo there
+ * never makes the daemon drop the rest of the file.
+ */
+export const UiSettings = Schema.Struct({
+  /** How edits are laid out: `auto` (split when the terminal is wide enough; the default), `unified` or `split`. */
+  diffLayout: Schema.optionalKey(Schema.String),
+});
+export type UiSettings = typeof UiSettings.Type;
+
 export const ConfigFile = Schema.Struct({
   defaultAgent: Schema.optionalKey(Schema.String),
   agents: Schema.optionalKey(Schema.Record(Schema.String, AgentSettings)),
+  ui: Schema.optionalKey(UiSettings),
 });
 export type ConfigFile = typeof ConfigFile.Type;
 

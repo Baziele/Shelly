@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { FastEvent, ThreadEvent } from '../../../src/protocol/schema.js';
+import type { DiffLayoutSetting } from '../../../src/ui/agent/diff-view.js';
 
 /*
  * Synthetic ThreadEvent sequences with timing, for the UI demo and tests.
@@ -12,7 +13,8 @@ import type { FastEvent, ThreadEvent } from '../../../src/protocol/schema.js';
  * - `stream`: text sent as many `message.chunk` events, `chunk` characters every `every` ms;
  * - `keys`: keystrokes as if the user typed them (for permission prompts);
  * - `fast`: a fast-mode event (`delta` or `done`); `fastStream` streams deltas like `stream`;
- *   `fastError`: the request fails with this message.
+ *   `fastError`: the request fails with this message;
+ * - `diffLayout`: edits are laid out this way from now on (as a key to switch layouts would).
  * `at` in turn.started is filled in with the time it is played.
  */
 
@@ -33,6 +35,7 @@ export type FixtureStep =
   | { readonly after?: number; readonly keys: string }
   | { readonly after?: number; readonly fast: FastEvent }
   | { readonly after?: number; readonly fastError: string }
+  | { readonly after?: number; readonly diffLayout: DiffLayoutSetting }
   | { readonly after?: number; readonly fastStream: { readonly text: string; readonly chunk?: number; readonly every?: number } };
 
 export interface Fixture {
@@ -56,7 +59,8 @@ export type TimedAction =
   | { readonly at: number; readonly type: 'event'; readonly event: ThreadEvent }
   | { readonly at: number; readonly type: 'keys'; readonly keys: string }
   | { readonly at: number; readonly type: 'fast'; readonly event: FastEvent }
-  | { readonly at: number; readonly type: 'fast-error'; readonly message: string };
+  | { readonly at: number; readonly type: 'fast-error'; readonly message: string }
+  | { readonly at: number; readonly type: 'diff-layout'; readonly layout: DiffLayoutSetting };
 
 const DIRECTORY = dirname(fileURLToPath(import.meta.url));
 
@@ -112,6 +116,8 @@ export const timeline = (fixture: Fixture, { speed = 1, startedAt = Date.now() }
       actions.push({ at: time, type: 'fast', event: step.fast });
     } else if ('fastError' in step) {
       actions.push({ at: time, type: 'fast-error', message: step.fastError });
+    } else if ('diffLayout' in step) {
+      actions.push({ at: time, type: 'diff-layout', layout: step.diffLayout });
     } else {
       const { text, chunk = 4, every = 20 } = step.fastStream;
       splitText(text, chunk).forEach((piece, index) => {

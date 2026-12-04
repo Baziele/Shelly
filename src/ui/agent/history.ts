@@ -154,7 +154,7 @@ export const renderHistory = async (events: readonly ThreadEvent[], options: His
   if (exchange.ended) {
     rows.push([]);
     const summary = formatSummary(exchange.ended, { toolCount: exchange.tools.length, produced: exchange.tools.length > 0 || exchange.answer.trim() !== '', noticed: false }, context);
-    rows.push(...summary.map(lineToPaintRow));
+    rows.push(...summary.map((line) => lineToPaintRow(line, options.colorDepth)));
   }
   return rowsToText(rows, options.colorDepth);
 };

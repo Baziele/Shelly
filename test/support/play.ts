@@ -29,6 +29,8 @@ export const playFixture = async (view: AgentView, fixture: Fixture, speed = 1):
       }
       delay += performance.now() - waitedFrom;
       view.handleInput(action.keys);
+    } else if (action.type === 'diff-layout') {
+      view.setDiffLayout(action.layout);
     }
   }
 };

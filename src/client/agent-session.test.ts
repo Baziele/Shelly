@@ -248,3 +248,28 @@ describe('AgentSession', () => {
     assert.equal(t.calls.filter((call) => call.startsWith('create')).length, before, 'no thread for picking');
   });
 });
+
+describe('UI settings in a turn', () => {
+  it('lays out edits as config.json says, read when the turn starts', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'shelly-session-ui-'));
+    let finish: () => void = () => {};
+    const done = new Promise<void>((resolve) => (finish = resolve));
+    try {
+      writeFileSync(join(home, 'config.json'), JSON.stringify({ ui: { diffLayout: 'split' } }));
+      const t = setup({ shellyHome: home }, { prompt: () => (async function* () { await done; })() });
+      t.session.submit(t.open, 'hello');
+      const viewOf = () => (t.session as unknown as { view: { diffLayout: string } | undefined }).view;
+      for (let i = 0; i < 100 && viewOf() === undefined; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      assert.equal(viewOf()?.diffLayout, 'split');
+      finish();
+      for (let i = 0; i < 100 && t.released.length === 0; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+    } finally {
+      finish();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
