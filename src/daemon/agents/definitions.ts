@@ -161,6 +161,16 @@ const launchFrom = (
     : { ok: false, reason: `${name} isn't installed: \`${command}\` isn't on your PATH.` };
 };
 
+/**
+ * Recent Claude models default `thinking.display` to "omitted": thinking blocks
+ * stream with no text, so the agent view shows only "Thinking". claude-agent-acp
+ * reads this variable (with MAX_THINKING_TOKENS) into the SDK's thinking option,
+ * and "summarized" makes it stream the summarized thinking text. A value in the
+ * user's env or `agents.claude.env` wins. Set with a custom `command` too: it is
+ * still meant to be a Claude Code ACP adapter, and other programs ignore it.
+ */
+const SUMMARIZED_THINKING = { CLAUDE_CODE_THINKING_DISPLAY: 'summarized' } as const;
+
 const claude = (settings: AgentSettings, env: NodeJS.ProcessEnv): AgentDefinition => {
   const name = settings.name ?? BUILTIN_AGENT_NAMES.claude!;
   let launch: AgentDefinition['launch'];
@@ -182,7 +192,11 @@ const claude = (settings: AgentSettings, env: NodeJS.ProcessEnv): AgentDefinitio
     name,
     enabled: settings.enabled ?? true,
     launch,
-    env: { ...(ownClaude ? { CLAUDE_CODE_EXECUTABLE: ownClaude } : {}), ...settings.env },
+    env: {
+      ...(ownClaude ? { CLAUDE_CODE_EXECUTABLE: ownClaude } : {}),
+      ...(env.CLAUDE_CODE_THINKING_DISPLAY?.trim() ? {} : SUMMARIZED_THINKING),
+      ...settings.env,
+    },
     // claude-agent-acp hands `_meta.claudeCode.options` to the Agent SDK, so the
     // session starts on the model; the config option keeps what it reports in step.
     sessionSetup: settings.model?.trim()

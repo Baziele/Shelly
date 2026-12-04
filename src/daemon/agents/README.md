@@ -23,7 +23,9 @@ const agents = AgentRuntimeAcp.layer;
   daemon's env minus a host Claude Code session's variables (`CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, …;
   the list in `../claude-env.ts`, shared with fast mode). Claude Code runs the bundled `claude-agent-acp`
   with `CLAUDE_CODE_EXECUTABLE` set to the user's own `claude`: an inherited value if it names a real
-  executable, else the first on PATH, else `~/.local/bin` or `~/.claude/local`. stderr is always
+  executable, else the first on PATH, else `~/.local/bin` or `~/.claude/local`. It also gets
+  `CLAUDE_CODE_THINKING_DISPLAY=summarized`, unless the user's env or `agents.claude.env` sets it:
+  recent models otherwise stream thinking with no text, so the view could show only "Thinking". stderr is always
   drained into an 8 KB tail that is logged only at debug level. Stopping a process sends its group
   SIGTERM, then SIGKILL after 3 s, outside the agent's lock, so a hung agent never blocks the next one.
 - **Sessions.** `session()` returns the thread's live session when the agent, cwd and session id match.

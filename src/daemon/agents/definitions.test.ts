@@ -63,7 +63,29 @@ describe('agent definitions', () => {
       CLAUDE_CODE_MESSAGING_TOKEN: 'secret',
       HOME: '/home/user',
     });
-    assert.deepEqual(env, { PATH: '/bin', HOME: '/home/user', CLAUDE_CODE_EXECUTABLE: join(bin, 'claude'), EXTRA: '1' });
+    assert.deepEqual(env, {
+      PATH: '/bin',
+      HOME: '/home/user',
+      CLAUDE_CODE_EXECUTABLE: join(bin, 'claude'),
+      CLAUDE_CODE_THINKING_DISPLAY: 'summarized',
+      EXTRA: '1',
+    });
+  });
+
+  it("asks Claude Code for summarized thinking text unless the user's env or settings choose", () => {
+    const display = (config: Parameters<typeof agentDefinitions>[0], env: NodeJS.ProcessEnv) => {
+      const claude = agentDefinitions(config, env)[0]!;
+      return agentEnvironment(claude, env).CLAUDE_CODE_THINKING_DISPLAY;
+    };
+    assert.equal(display({}, withTools), 'summarized');
+    assert.equal(display({}, { ...withTools, CLAUDE_CODE_THINKING_DISPLAY: '' }), 'summarized');
+    assert.equal(display({}, { ...withTools, CLAUDE_CODE_THINKING_DISPLAY: 'omitted' }), 'omitted');
+    const fromSettings = { agents: { claude: { env: { CLAUDE_CODE_THINKING_DISPLAY: 'omitted' } } } };
+    assert.equal(display(fromSettings, { ...withTools, CLAUDE_CODE_THINKING_DISPLAY: 'summarized' }), 'omitted');
+    // A custom adapter command gets it too; other agents don't.
+    assert.equal(display({ agents: { claude: { command: 'claude' } } }, withTools), 'summarized');
+    const opencode = agentDefinitions({}, withTools)[1]!;
+    assert.equal(opencode.env.CLAUDE_CODE_THINKING_DISPLAY, undefined);
   });
 
   it('strips the same host-session variables as fast mode, including CLAUDE_CODE_CHILD_NOTES_DIR', () => {
