@@ -31,6 +31,8 @@ const PARTIAL_REPORT = /\u001b(?:\[\??(?:\d+(?:;\d*(?:;\d*)?)?)?)?$/;
 const LATE_MOUSE_MS = 1000;
 /** An SGR mouse report: never typed, so never text for the shell. */
 const MOUSE_REPORT = /\u001b\[<\d+;\d+;\d+[Mm]/g;
+/** The start of a mouse report, cut off at the end of a read: no key sends ESC [ <. */
+const PARTIAL_MOUSE_REPORT = /\u001b\[<[\d;]*$/;
 
 /**
  * The real terminal Shelly runs in. Owns raw mode on stdin and is the only
@@ -211,7 +213,7 @@ export class HostTerminal {
         text = text.replace(MOUSE_REPORT, '');
         this.deliver(reports.join(''));
       }
-    } else if (this.mouseOffAt > 0 && Date.now() - this.mouseOffAt < LATE_MOUSE_MS) {
+    } else if (this.watchingMouse()) {
       text = text.replace(MOUSE_REPORT, '');
     }
     // A reply still owed for an earlier query (the plain echo of a DEC answer) comes ahead of a
@@ -253,6 +255,11 @@ export class HostTerminal {
     }
     this.deliverOrHold(text);
   };
+
+  /** Mouse reports may arrive: reporting is on, or was turned off moments ago. */
+  private watchingMouse(): boolean {
+    return this.mouse || (this.mouseOffAt > 0 && Date.now() - this.mouseOffAt < LATE_MOUSE_MS);
+  }
 
   /** Resolve the pending query with `position`. */
   private settleQuery(position: CursorPosition): void {
@@ -327,15 +334,22 @@ export class HostTerminal {
    */
   private deliverOrHold(input: string, mayBeCut = true): void {
     let text = input;
-    const partial = mayBeCut && (this.lateRepliesOwed() || this.pendingCursorQuery) ? PARTIAL_REPORT.exec(text) : null;
+    // Half a mouse report (split across reads) waits for its other half, which handleData then takes
+    // out with it; never the shell's, even if the view that wanted it has gone meanwhile.
+    const mouse = mayBeCut && this.watchingMouse() ? PARTIAL_MOUSE_REPORT.exec(text) : null;
+    const partial = mouse ?? (mayBeCut && (this.lateRepliesOwed() || this.pendingCursorQuery) ? PARTIAL_REPORT.exec(text) : null);
     if (partial) {
       const start = text.slice(partial.index);
       text = text.slice(0, partial.index);
       this.partialReport = {
         text: start,
         timer: setTimeout(() => {
-          // Nothing followed: it was input after all.
           this.partialReport = undefined;
+          if (mouse) {
+            // The rest never came: a broken report, not a key.
+            return;
+          }
+          // Nothing followed: it was input after all.
           this.deliverOrHold(this.dropLateReplies(start), false);
         }, PARTIAL_REPORT_WAIT_MS),
       };
