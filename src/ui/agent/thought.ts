@@ -159,14 +159,24 @@ export const liveThought = (text: string): LiveThought => {
 const TAIL_INDENT = 2;
 const CURSOR = ' ▍';
 
-let tailCache: { text: string; width: number; rows: string[] } | undefined;
+/** What a live thought's rows need, worked out once per text and width. */
+interface LiveParse {
+  readonly text: string;
+  readonly width: number;
+  readonly blank: boolean;
+  readonly headline: string;
+  readonly rows: readonly string[];
+}
 
-/** The last two rows `tail` wraps to at `width`; wrapped once per change, not per frame. */
-const tailRows = (tail: string, width: number): string[] => {
-  if (tailCache?.text !== tail || tailCache.width !== width) {
-    tailCache = { text: tail, width, rows: tail === '' ? [] : wrapText(tail, width).slice(-2) };
+/** One parse per thought (keyed by its block): the rows are drawn again on every spinner tick. */
+const parses = new WeakMap<object, LiveParse>();
+
+const parseLive = (text: string, width: number): LiveParse => {
+  if (isBlankThought(text)) {
+    return { text, width, blank: true, headline: '', rows: [] };
   }
-  return tailCache.rows;
+  const { headline, tail } = liveThought(text);
+  return { text, width, blank: false, headline, rows: tail === '' ? [] : wrapText(tail, width).slice(-2) };
 };
 
 /**
@@ -174,14 +184,19 @@ const tailRows = (tail: string, width: number): string[] => {
  * two lines of what follows the headline, the newest muted with `▍` after
  * it, the older fainter. Nothing while the thought is blank.
  */
-export const formatLiveThought = (text: string, width: number, tick: number, depth: ColorDepth | undefined): Line[] => {
-  if (isBlankThought(text)) {
+export const formatLiveThought = (text: string, width: number, tick: number, depth: ColorDepth | undefined, memo?: object): Line[] => {
+  const room = Math.max(8, width - TAIL_INDENT - CURSOR.length);
+  // The same text (the same string while no chunk came) at the same width: parsed and wrapped already.
+  const cached = memo ? parses.get(memo) : undefined;
+  const parse = cached?.text === text && cached.width === room ? cached : parseLive(text, room);
+  if (memo && parse !== cached) {
+    parses.set(memo, parse);
+  }
+  if (parse.blank) {
     return [];
   }
-  const { headline, tail } = liveThought(text);
+  const { headline, rows } = parse;
   const lines: Line[] = [fitLine([seg('✻ ', 'accent'), ...shimmer(headline, tick, depth, { bold: true })], width)];
-  const room = Math.max(8, width - TAIL_INDENT - CURSOR.length);
-  const rows = tailRows(tail, room);
   rows.forEach((row, index) => {
     const newest = index === rows.length - 1;
     lines.push(fitLine([

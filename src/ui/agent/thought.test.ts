@@ -203,4 +203,16 @@ describe('formatLiveThought', () => {
     const lines = formatLiveThought('**Checking**\n\nIt runs.', 40, 0, 'none');
     assert.deepEqual(lines.map(lineText), ['✻ Checking', '  It runs. ▍']);
   });
+
+  it('parses a live thought once per text and width when given its block, not on every tick', () => {
+    const block = {};
+    const text = '**Designing**\n\n' + 'A long thought that wraps. '.repeat(40);
+    const first = formatLiveThought(text, 60, 0, 'truecolor', block);
+    const again = formatLiveThought(text, 60, 1, 'truecolor', block);
+    assert.deepEqual(again.slice(1), first.slice(1), 'the same tail on the next tick');
+    const more = formatLiveThought(text + ' And then some more.', 60, 2, 'truecolor', block);
+    assert.match(more.at(-1)!.map((segment) => segment.text).join(''), /some more\. ▍$/, 'new text is parsed again');
+    const narrower = formatLiveThought(text, 40, 2, 'truecolor', block);
+    assert.ok(narrower.every((line) => line.map((segment) => segment.text).join('').length <= 40), 'and a new width');
+  });
 });

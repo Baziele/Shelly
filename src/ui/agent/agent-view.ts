@@ -966,7 +966,7 @@ export class AgentView {
       case 'thought':
         return block.final
           ? [formatThoughtRow(block.text, block.durationMs, context.width)]
-          : formatLiveThought(block.text, context.width, Math.floor(this.now() / SPINNER_INTERVAL_MS), this.colorDepth);
+          : formatLiveThought(block.text, context.width, Math.floor(this.now() / SPINNER_INTERVAL_MS), this.colorDepth, block);
       case 'message':
         return [];
     }
