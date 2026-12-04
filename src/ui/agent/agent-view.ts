@@ -239,6 +239,8 @@ export class AgentView {
   private mouseTailTimer: unknown;
   /** A cursor report asked for, to place the live region on screen after a resize. */
   private askingWhere = false;
+  /** The terminal did not answer: no more asking until the next resize (clicks do nothing meanwhile). */
+  private whereUnanswered = false;
   private readonly listeners = new Set<(action: AgentAction) => void>();
   private readonly now: () => number;
   /** The agent's name as shown: it comes from config or the daemon, so it is sanitized. */
@@ -697,6 +699,7 @@ export class AgentView {
     }
     this.cancelAutoRelayout();
     this.region.relayout();
+    this.whereUnanswered = false;
     this.laidOutSize = { ...this.host.size };
     this.headless.resize({ width: this.host.size.cols, height: this.bufferRows });
     this.schedule();
@@ -707,14 +710,22 @@ export class AgentView {
     if (this.state === 'running' || this.state === 'finishing') {
       // Torn down mid-turn (an error, the shell exiting): what is final stays, in scrollback; no
       // live rows, hidden cursor or mouse reporting left behind.
-      if (this.awaitingRelayout()) {
-        this.region.relayout();
+      try {
+        if (this.awaitingRelayout()) {
+          this.region.relayout();
+        }
+        const final = this.finalLiveRows();
+        if (final.length > 0) {
+          this.region.update(final, []);
+        }
+      } catch {
+        // The output is gone (the shell exiting): nothing more can be shown, but what follows must run.
       }
-      const final = this.finalLiveRows();
-      if (final.length > 0) {
-        this.region.update(final, []);
+      try {
+        this.region.finish();
+      } catch {
+        // As above.
       }
-      this.region.finish();
     }
     this.setMouse(false);
     this.cancelAutoRelayout();
@@ -1134,7 +1145,7 @@ export class AgentView {
    * the terminal is asked where the cursor is.
    */
   private placeRegion(): void {
-    if (!this.mouseOn || this.askingWhere || this.region.positionKnown || !this.host.queryCursorPosition) {
+    if (!this.mouseOn || this.askingWhere || this.whereUnanswered || this.region.positionKnown || !this.host.queryCursorPosition) {
       return;
     }
     this.askingWhere = true;
@@ -1150,6 +1161,7 @@ export class AgentView {
       },
       () => {
         this.askingWhere = false;
+        this.whereUnanswered = true;
       },
     );
   }

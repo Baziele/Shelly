@@ -310,6 +310,54 @@ describe('AgentView: the mouse', { timeout: 30_000 }, () => {
     });
   }
 
+  it('asks a terminal that never answers where the cursor is once per resize, not every frame', async () => {
+    const term = new EmulatedTerminal(100, 40);
+    let asked = 0;
+    const host = Object.assign(Object.create(term) as EmulatedTerminal, {
+      queryCursorPosition: () => {
+        asked++;
+        return Promise.reject(new Error('no answer'));
+      },
+    });
+    const view = new AgentView(host, 'ansi256', { agentName: 'claude', cwd: '/w', home: '/h', mouse: true });
+    current = view;
+    view.start({ row: 1, col: 1 });
+    view.apply(event({ type: 'turn.started', text: 'do it', at: Date.now() }));
+    playTurn(view);
+    await screenHas(term, /Done editing/);
+    term.resize(90, 40);
+    await view.relayout();
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    assert.equal(asked, 1, 'asked again after no answer');
+    term.resize(80, 40);
+    await view.relayout();
+    await eventually(() => Promise.resolve(asked), (n) => n === 2);
+  });
+
+  it('is turned off when torn down even if the output fails as the last rows are written', async () => {
+    const term = new EmulatedTerminal(100, 30);
+    const calls: boolean[] = [];
+    let broken = false;
+    const host = Object.assign(Object.create(term) as EmulatedTerminal, {
+      setMouseReporting: (on: boolean) => calls.push(on),
+      write: (data: string) => {
+        if (broken) {
+          throw new Error('EPIPE');
+        }
+        term.write(data);
+      },
+    });
+    const view = new AgentView(host, 'ansi256', { agentName: 'claude', cwd: '/w', home: '/h', mouse: true });
+    current = view;
+    view.start({ row: 1, col: 1 });
+    view.apply(event({ type: 'turn.started', text: 'do it', at: Date.now() }));
+    playTurn(view);
+    await screenHas(term, /Done editing/);
+    broken = true;
+    assert.doesNotThrow(() => view.destroy());
+    assert.deepEqual(calls, [true, false]);
+  });
+
   it('is turned on and off through the host when it can', async () => {
     const term = new EmulatedTerminal(100, 30);
     const calls: boolean[] = [];
