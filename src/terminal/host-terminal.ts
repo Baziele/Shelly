@@ -203,7 +203,15 @@ export class HostTerminal {
       text = this.partialReport.text + text;
       this.partialReport = undefined;
     }
-    if (!this.mouse && this.mouseOffAt > 0 && Date.now() - this.mouseOffAt < LATE_MOUSE_MS) {
+    if (this.mouse) {
+      // Reports go on by themselves, ahead of the rest: input the view hands back (a paste, keys
+      // typed ahead) goes to the shell later, and must not carry a report with it.
+      const reports = text.match(MOUSE_REPORT);
+      if (reports) {
+        text = text.replace(MOUSE_REPORT, '');
+        this.deliver(reports.join(''));
+      }
+    } else if (this.mouseOffAt > 0 && Date.now() - this.mouseOffAt < LATE_MOUSE_MS) {
       text = text.replace(MOUSE_REPORT, '');
     }
     // A reply still owed for an earlier query (the plain echo of a DEC answer) comes ahead of a

@@ -315,6 +315,14 @@ describe('HostTerminal mouse reporting', () => {
     assert.deepEqual(typed, ['\u001b[<0;3;4M', 'ab']);
   });
 
+  it('hands reports on by themselves while it is on, so input handed back to the shell never carries one', async () => {
+    const { host, typed, answer } = fakeTerminal();
+    host.setMouseReporting(true);
+    await answer('\u001b[200~pasted\u001b[<0;3;4M\u001b[201~x\u001b[<0;3;4m');
+    host.stop();
+    assert.deepEqual(typed, ['\u001b[<0;3;4M\u001b[<0;3;4m', '\u001b[200~pasted\u001b[201~x']);
+  });
+
   it('leaves reports alone when Shelly never turned it on (an app in the shell may use the mouse)', async () => {
     const { host, typed, answer } = fakeTerminal();
     await answer('\u001b[<0;3;4M');
