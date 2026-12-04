@@ -33,7 +33,7 @@ const done = (id: string, title: string, kind: string, extra: Record<string, unk
 /**
  * A thought, a bundle of three steps, an edit on its own, then a command
  * that runs until the turn is stopped: pieces to open and close while the
- * turn is on screen (`fold`).
+ * turn is on screen (`unfold me please`).
  */
 const foldable: Step[] = [
   { type: 'thought', text: '**Reading the project**\n\nI will look at the entry point and the failing test first.\n\nThen I will fix the greeting and run the tests again.' },
@@ -62,7 +62,7 @@ export default defineScenario({
     { match: 'permission', script: permission },
     { match: 'long', script: [{ type: 'message', text: `Here it is:\n\n${longLines}\n\nThat was all of it.`, charsPerTick: 400, tickMs: 20 }] },
     { match: 'slow', script: slowWork },
-    { match: 'fold', script: foldable },
+    { match: 'unfold me please', script: foldable },
     { match: 'marathon', script: work(7000) },
     // Refuses the prompt as ACP's authRequired, as a signed-out agent does.
     { match: 'pretend signed out', script: [{ type: 'error', code: -32000, message: 'Authentication required' }] },

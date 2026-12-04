@@ -19,7 +19,7 @@ const MARK = '▌';
 export default async (driver: ScenarioDriver): Promise<void> => {
   await driver.type('::');
   await driver.waitForText(/Fake Agent · new thread/, { timeoutMs: 15_000 });
-  await driver.type('fold please');
+  await driver.type('unfold me please');
   await driver.press('enter');
   await driver.waitForText('Running sleep', { timeoutMs: 20_000 });
 

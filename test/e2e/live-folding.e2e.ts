@@ -31,7 +31,7 @@ const startTurn = async (stack: Stack): Promise<void> => {
   const { driver } = stack;
   await driver.type('::');
   await driver.waitForText(':: Ask Shelly', { timeoutMs: 15_000 });
-  await driver.type('fold please');
+  await driver.type('unfold me please');
   await driver.press('enter');
   await driver.waitForText('Running sleep', { timeoutMs: 20_000 });
   await driver.waitForText(/↑↓ select/);
@@ -46,7 +46,7 @@ const stopTurn = async (stack: Stack): Promise<string[]> => {
 
 /** The turn's rows in scrollback, from the echoed request to its footer. */
 const turnRows = (lines: readonly string[]): string[] => {
-  const start = lines.findLastIndex((line) => line.includes(':: fold please'));
+  const start = lines.findLastIndex((line) => line.includes(':: unfold me please'));
   const end = lines.findLastIndex((line) => /◼ Stopped/.test(line));
   return lines.slice(start + 1, end + 1);
 };
