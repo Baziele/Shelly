@@ -331,13 +331,7 @@ export const shortToolTitle = (tool: ToolCall, context: PathContext, maxWidth = 
   return fitLine([seg(title)], maxWidth).map((segment) => segment.text).join('');
 };
 
-// ─── Thoughts, plans, notices ───────────────────────────────────────────────
-
-/** The latest line of a thought, muted and italic. */
-export const formatThought = (text: string, width: number): Line | undefined => {
-  const last = nonEmptyLines(text).at(-1)?.trim();
-  return last ? fitLine([seg('✻ ', 'muted'), seg(last, 'muted', { italic: true })], width) : undefined;
-};
+// ─── Plans, notices ───────────────────────────────────────────────
 
 export const formatPlan = (entries: readonly PlanEntry[], width: number): Line[] => entries.map((entry) => {
   const text = oneLine(entry.content);

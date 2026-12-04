@@ -5,6 +5,7 @@ import type {
   ThreadEventOf,
   ToolCall,
 } from '../../protocol/schema.js';
+import { isBlankThought } from './thought.js';
 
 /*
  * What a turn has shown so far, as an ordered list of blocks. Blocks become
@@ -34,6 +35,23 @@ export interface ToolBlock {
   version: number;
 }
 
+/**
+ * A run of thought chunks with one messageId. It is final once anything else
+ * happens (text, a tool, a prompt, the turn ending), and then shows as one
+ * row. A thought with nothing to show (thinking sent only as a signature)
+ * never becomes a block.
+ */
+export interface ThoughtBlock {
+  readonly kind: 'thought';
+  readonly key: string;
+  readonly messageId: string;
+  text: string;
+  /** From its first chunk to when it became final; set once final. */
+  durationMs: number | undefined;
+  final: boolean;
+  version: number;
+}
+
 export type LineBlockContent =
   | { readonly type: 'notice'; readonly level: 'info' | 'warning' | 'error'; readonly text: string }
   | { readonly type: 'mode'; readonly name: string }
@@ -57,7 +75,7 @@ export interface LineBlock {
   readonly version: 0;
 }
 
-export type Block = MessageBlock | ToolBlock | LineBlock;
+export type Block = MessageBlock | ToolBlock | ThoughtBlock | LineBlock;
 
 export type PermissionRequest = ThreadEventOf<'permission.requested'>;
 
@@ -72,12 +90,23 @@ export type Phase =
 
 type Activity = { type: 'none' } | { type: 'thought' } | { type: 'text' } | { type: 'tool'; id: string };
 
+/** The thought streaming now; its block appears once it has something to show. */
+interface OpenThought {
+  readonly messageId: string;
+  readonly startedAt: number;
+  text: string;
+  block: ThoughtBlock | undefined;
+}
+
+export interface TurnModelOptions {
+  /** The clock thoughts are timed by. */
+  readonly now?: () => number;
+}
+
 export class TurnModel {
   readonly blocks: Block[] = [];
   /** Blocks before this index are in scrollback. */
   committed = 0;
-  /** The latest thought, shown live and never committed. */
-  thought: string | undefined;
   /** The current plan, shown live; it is committed when the turn ends. */
   plan: readonly PlanEntry[] | undefined;
   /** Permission requests waiting for an answer, oldest first; the first is shown. */
@@ -87,11 +116,16 @@ export class TurnModel {
   stopping = false;
 
   private nextKey = 0;
-  private thoughtMessageId: string | undefined;
+  private openThought: OpenThought | undefined;
+  private readonly now: () => number;
   private activity: Activity = { type: 'none' };
   private readonly toolIds = new Set<string>();
   /** Requests this client answered, so the daemon's echo of the answer adds nothing. */
   private readonly answered = new Set<string>();
+
+  constructor(options: TurnModelOptions = {}) {
+    this.now = options.now ?? Date.now;
+  }
 
   get toolCount(): number {
     return this.toolIds.size;
@@ -133,6 +167,11 @@ export class TurnModel {
   apply(event: ThreadEvent): void {
     if (this.ended && event.type !== 'mode.changed' && event.type !== 'notice') {
       return;
+    }
+    // The agent moving on ends the thought streaming now: text, a tool, the turn's end. A plan,
+    // notice, mode change or permission event can arrive mid-thought, which then goes on.
+    if ((event.type === 'message.chunk' && event.kind !== 'thought' && event.text !== '') || event.type === 'tool.updated' || event.type === 'turn.ended') {
+      this.closeThought();
     }
     switch (event.type) {
       case 'turn.started':
@@ -183,16 +222,13 @@ export class TurnModel {
   /** A chunk adds to its message, unless it is `replace`: the whole text so far (replayed after compaction). */
   private applyChunk(event: ThreadEventOf<'message.chunk'>): void {
     if (event.kind === 'thought') {
-      this.thought = event.messageId === this.thoughtMessageId && !event.replace ? (this.thought ?? '') + event.text : event.text;
-      this.thoughtMessageId = event.messageId;
-      this.activity = { type: 'thought' };
+      this.applyThought(event);
       return;
     }
 
     if (event.text === '') {
       return;
     }
-    this.thought = undefined;
     this.activity = { type: 'text' };
     const last = this.blocks.at(-1);
     if (last?.kind === 'message' && last.messageId === event.messageId && !last.final && this.blocks.length > this.committed) {
@@ -221,8 +257,64 @@ export class TurnModel {
     this.blocks.push({ kind: 'message', key: this.key(), messageId: event.messageId, text, final: false, version: 0 });
   }
 
+  private applyThought(event: ThreadEventOf<'message.chunk'>): void {
+    this.activity = { type: 'thought' };
+    const open = this.openThought;
+    if (open?.messageId === event.messageId) {
+      open.text = event.replace ? event.text : open.text + event.text;
+      this.showThought(open);
+      return;
+    }
+    this.closeThought();
+    if (event.replace) {
+      // A thought shown before, replayed whole: update it while still on screen, else it was said.
+      const earlier = this.blocks.findLast((block): block is ThoughtBlock => block.kind === 'thought' && block.messageId === event.messageId);
+      if (earlier) {
+        if (this.blocks.indexOf(earlier) >= this.committed && earlier.text !== event.text) {
+          earlier.text = event.text;
+          earlier.version++;
+        }
+        return;
+      }
+    }
+    const thought: OpenThought = { messageId: event.messageId, startedAt: this.now(), text: event.text, block: undefined };
+    this.openThought = thought;
+    this.showThought(thought);
+  }
+
+  private showThought(thought: OpenThought): void {
+    if (thought.block) {
+      thought.block.text = thought.text;
+      thought.block.version++;
+      return;
+    }
+    if (isBlankThought(thought.text)) {
+      return;
+    }
+    this.finalizeMessages();
+    thought.block = { kind: 'thought', key: this.key(), messageId: thought.messageId, text: thought.text, durationMs: undefined, final: false, version: 0 };
+    this.blocks.push(thought.block);
+  }
+
+  /** The thought streaming now becomes final; a blank one leaves nothing behind. */
+  private closeThought(): void {
+    const thought = this.openThought;
+    this.openThought = undefined;
+    const block = thought?.block;
+    if (!thought || !block) {
+      return;
+    }
+    if (isBlankThought(block.text)) {
+      // Replaced by blank text after it showed: it was never committed, as it was not final.
+      this.blocks.splice(this.blocks.indexOf(block), 1);
+      return;
+    }
+    block.final = true;
+    block.durationMs = Math.max(0, this.now() - thought.startedAt);
+    block.version++;
+  }
+
   private applyTool(tool: ToolCall): void {
-    this.thought = undefined;
     this.activity = { type: 'tool', id: tool.id };
     const existing = this.findTool(tool.id);
     if (existing) {
@@ -278,6 +370,7 @@ export class TurnModel {
    * Running tools show as stopped; open prompts as cancelled.
    */
   settle(): void {
+    this.closeThought();
     this.finalizeMessages();
     for (const block of this.blocks.slice(this.committed)) {
       if (block.kind === 'tool' && !block.final) {
@@ -292,7 +385,6 @@ export class TurnModel {
     if (this.plan && this.plan.length > 0) {
       this.insertPlan(this.plan);
     }
-    this.thought = undefined;
     this.plan = undefined;
   }
 
@@ -358,5 +450,5 @@ export const hasGapBefore = (previous: Block | undefined, block: Block): boolean
   if (block.kind === 'line' && (block.content.type === 'summary' || block.content.type === 'plan')) {
     return true;
   }
-  return previous.kind === 'message' || block.kind === 'message';
+  return previous.kind === 'message' || block.kind === 'message' || previous.kind === 'thought' || block.kind === 'thought';
 };

@@ -3,7 +3,7 @@
   "cwd": "/home/dev/acme-web",
   "home": "/home/dev",
   "kind": "agent",
-  "description": "Tests run and fail, files are read and searched, edits (unified, then split) and a new file, tests pass, notices.",
+  "description": "Summarized thinking with headings, tests run and fail, files are read and searched, more thinking, edits (unified, then split) and a new file, tests pass, notices.",
   "prompt": "run the tests and fix what fails",
   "steps": [
     {
@@ -15,14 +15,24 @@
       }
     },
     {
+      "after": 200,
+      "event": {
+        "type": "message.chunk",
+        "turnId": "t1",
+        "messageId": "th0",
+        "kind": "thought",
+        "text": ""
+      }
+    },
+    {
       "after": 400,
       "stream": {
         "turnId": "t1",
         "messageId": "th1",
         "kind": "thought",
-        "text": "I'll run the test suite first to see what is failing.",
-        "chunk": 7,
-        "every": 30
+        "text": "**Planning the fix**\n\nThe user wants the failing tests fixed, so the first step is finding out which ones fail and why. I'll run the whole suite once rather than guess.\n\n**Choosing what to run first**\n\nThe repo uses `pnpm test`, which runs *every* package. That takes a while, but it shows everything that fails at once, so it is worth the wait.",
+        "chunk": 6,
+        "every": 40
       }
     },
     {
@@ -312,6 +322,17 @@
         "turnId": "t1",
         "level": "info",
         "text": "Context compacted: 48k tokens → 12k"
+      }
+    },
+    {
+      "after": 200,
+      "stream": {
+        "turnId": "t1",
+        "messageId": "th2",
+        "kind": "thought",
+        "text": "**Deciding on the fix**\n\n`Profile.tsx` calls `fetchUser()` and renders the card even when it comes back `null`, which is what the failing test checks.\n\n**Handling a missing user**\n\nThe cleanest fix is an early return of `<NotFound />` when there is no user. That needs a small `NotFound` page, and the test should check for it by its heading.",
+        "chunk": 6,
+        "every": 40
       }
     },
     {

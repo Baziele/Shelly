@@ -60,18 +60,85 @@ describe('TurnModel', () => {
     assert.equal(block?.kind === 'tool' && block.tool.status, 'completed');
   });
 
-  it('keeps thoughts live only, and drops them once text arrives', () => {
-    const model = new TurnModel();
+  it('keeps a thought live while it streams, and makes it final, timed, once text arrives', () => {
+    let now = 1000;
+    const model = new TurnModel({ now: () => now });
     model.apply(ev<'turn.started'>({ type: 'turn.started', turnId: 't', text: 'q', at: 0 }));
     model.apply(text('th', 'Looking at ', 'thought'));
+    now = 5000;
     model.apply(text('th', 'the logs', 'thought'));
-    assert.equal(model.thought, 'Looking at the logs');
-    assert.equal(model.blocks.length, 0);
+    assert.deepEqual(kinds(model), ['thought']);
+    const [thought] = model.blocks;
+    assert.equal(thought?.kind === 'thought' && thought.text, 'Looking at the logs');
+    assert.equal(model.stablePrefixEnd, 0, 'a streaming thought is not final');
     assert.equal(phaseOf(model).type, 'thinking');
 
+    now = 15_400;
     model.apply(text('m1', 'Found it'));
-    assert.equal(model.thought, undefined);
+    assert.deepEqual(kinds(model), ['thought', 'message']);
+    assert.equal(thought?.final, true);
+    assert.equal(thought?.kind === 'thought' && thought.durationMs, 14_400, 'from its first chunk to when it became final');
+    assert.equal(model.stablePrefixEnd, 1);
     assert.equal(phaseOf(model).type, 'writing');
+  });
+
+  it('commits thoughts in order with text and tools', () => {
+    const model = new TurnModel();
+    model.apply(text('th1', '**Planning**\n\nFirst.', 'thought'));
+    model.apply(text('m1', 'I will look.'));
+    model.apply(text('th2', 'Reading the file.', 'thought'));
+    assert.equal(model.blocks[1]?.final, true, 'the message is final once a thought starts');
+    model.apply(tool('a', 'in_progress'));
+    model.apply(text('th3', 'Now to check it', 'thought'));
+    model.apply(tool('a', 'completed'));
+    model.apply(text('m2', 'Done.'));
+    assert.deepEqual(kinds(model), ['thought', 'message', 'thought', 'tool', 'thought', 'message']);
+    assert.equal(model.stablePrefixEnd, 5, 'all but the message still streaming');
+    model.apply(end());
+    assert.deepEqual(kinds(model), ['thought', 'message', 'thought', 'tool', 'thought', 'message', 'summary']);
+    assert.equal(model.stablePrefixEnd, 7);
+  });
+
+  it('starts a new thought for a new messageId, and makes the last final when the turn ends', () => {
+    const model = new TurnModel();
+    model.apply(text('th1', 'One.', 'thought'));
+    model.apply(text('th2', 'Two.', 'thought'));
+    assert.deepEqual(model.blocks.map((block) => block.final), [true, false]);
+    model.apply(end());
+    assert.deepEqual(kinds(model), ['thought', 'thought', 'summary']);
+    assert.ok(model.blocks.every((block) => block.final));
+  });
+
+  it('leaves nothing behind for a blank thought (thinking sent only as a signature)', () => {
+    const model = new TurnModel();
+    model.apply(text('th1', '', 'thought'));
+    model.apply(text('th1', '  \n', 'thought'));
+    assert.equal(model.blocks.length, 0);
+    assert.equal(phaseOf(model).type, 'thinking');
+    model.apply(tool('a', 'completed'));
+    model.apply(text('th2', '**', 'thought'));
+    model.apply(text('th2', '**', 'thought'));
+    model.apply(end());
+    assert.deepEqual(kinds(model), ['tool', 'summary']);
+  });
+
+  it('keeps one thought going through a permission prompt, a plan or a notice that arrives mid-thought', () => {
+    for (const event of [
+      ask('p1'),
+      ev<'plan.updated'>({ type: 'plan.updated', turnId: 't', entries: [] }),
+      ev<'notice'>({ type: 'notice', turnId: 't', level: 'info', text: 'hi' }),
+    ]) {
+      const model = new TurnModel();
+      model.apply(text('th', '**Planning**\n\nHmm.', 'thought'));
+      model.apply(event);
+      model.apply(text('th', ' Right.', 'thought'));
+      const thoughts = model.blocks.filter((block) => block.kind === 'thought');
+      assert.equal(thoughts.length, 1, `one thought row, not two (${event.type})`);
+      assert.equal(thoughts[0]?.kind === 'thought' && thoughts[0].text, '**Planning**\n\nHmm. Right.', event.type);
+      assert.equal(thoughts[0]?.final, false, `still streaming after a ${event.type}`);
+      model.apply(text('m', 'Done.'));
+      assert.equal(thoughts[0]?.final, true, 'text ends it');
+    }
   });
 
   it('shows phases: starting, running a tool, waiting, stopping', () => {
@@ -147,7 +214,22 @@ describe('TurnModel', () => {
 
     model.apply(text('m2', 'Hmm', 'thought'));
     model.apply(whole('m2', 'Hmm, right', 'thought'));
-    assert.equal(model.thought, 'Hmm, right');
+    const thought = model.blocks[1];
+    assert.equal(thought?.kind === 'thought' && thought.text, 'Hmm, right');
+  });
+
+  it('updates a replayed thought still on screen, and leaves one in scrollback be', () => {
+    const model = new TurnModel();
+    model.apply(text('th', 'Hm', 'thought'));
+    model.apply(tool('a', 'completed'));
+    model.apply(whole('th', 'Hmm, right', 'thought'));
+    assert.deepEqual(kinds(model), ['thought', 'tool']);
+    const [thought] = model.blocks;
+    assert.equal(thought?.kind === 'thought' && thought.text, 'Hmm, right');
+    model.markCommitted(2);
+    model.apply(whole('th', 'Hmm, right. More', 'thought'));
+    assert.deepEqual(kinds(model), ['thought', 'tool']);
+    assert.equal(thought?.kind === 'thought' && thought.text, 'Hmm, right');
   });
 
   it('shows only the rest of a replaced message whose start is already in scrollback', () => {
@@ -208,5 +290,15 @@ describe('hasGapBefore', () => {
     model.apply(end());
     const gaps = model.blocks.map((block, index) => hasGapBefore(model.blocks[index - 1], block));
     assert.deepEqual(gaps, [false, true, false, true, true]);
+  });
+
+  it('sets thoughts apart from what is around them', () => {
+    const model = new TurnModel();
+    model.apply(text('th1', 'Hmm.', 'thought'));
+    model.apply(tool('a', 'completed'));
+    model.apply(text('th2', 'Right.', 'thought'));
+    model.apply(text('m1', 'Done'));
+    const gaps = model.blocks.map((block, index) => hasGapBefore(model.blocks[index - 1], block));
+    assert.deepEqual(gaps, [false, true, true, true]);
   });
 });

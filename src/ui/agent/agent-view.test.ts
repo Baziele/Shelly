@@ -119,6 +119,48 @@ describe('AgentView', { timeout: 30_000 }, () => {
     assert.ok(!/\u001b\[(?:\d+;)*(?:4[0-7]|10[0-7])[;m]/.test(sixteen.term.output()), 'a diff tint was painted as a base colour');
   });
 
+  it('commits each finished thought as one row, in order with tools and text', async () => {
+    const { term } = await play('tool-heavy', 100, 30);
+    const lines = await term.allLines();
+    const rows = [
+      /^✻ Thought (?:briefly|for \d+s) · Planning the fix$/,
+      /^✗ \$ pnpm test$/,
+      /^One test fails/,
+      /^· Context compacted/,
+      /^✻ Thought (?:briefly|for \d+s) · Deciding on the fix$/,
+      /^● Edit src\/pages\/Profile\.tsx/,
+    ];
+    const positions = rows.map((pattern) => lines.findIndex((line) => pattern.test(line)));
+    assert.ok(positions.every((position) => position >= 0), `missing rows:\n${lines.join('\n')}`);
+    assert.deepEqual(positions, [...positions].sort((a, b) => a - b), 'rows are in event order');
+    assert.equal(lines.filter((line) => line.startsWith('✻')).length, 2, 'one row per thought; the blank one left nothing');
+    assert.ok(!lines.some((line) => line.includes('▍')), 'no live thought is left behind');
+  });
+
+  it('shows a thought live, its latest heading over its last lines, then commits it as one row', async () => {
+    let now = Date.now();
+    const term = new EmulatedTerminal(60, 16);
+    term.write(`${ECHO}q\r\n`);
+    const view = new AgentView(term, 'ansi256', { agentName: 'claude', cwd: '/home/dev/acme-web', home: '/home/dev', now: () => now });
+    current = view;
+    view.start(await term.cursor());
+    view.apply(event({ type: 'turn.started', text: 'q', at: now }));
+    view.apply(event({ type: 'message.chunk', messageId: 'th', kind: 'thought', text: '**Planning the site**\n\nPlain HTML will do.\n\n' }));
+    view.apply(event({ type: 'message.chunk', messageId: 'th', kind: 'thought', text: '**Designing the widgets**\n\nThe decoder has to light up the opcode bits as the instruction leaves the IR, so the top four bits can be matched.' }));
+    const live = await eventually(() => term.screen(), (screen) => screen.some((line) => line.includes('▍')));
+    const heading = live.findIndex((line) => line.trimEnd() === '✻ Designing the widgets');
+    assert.ok(heading >= 0, live.join('\n'));
+    assert.match(live[heading + 1] ?? '', /^ {2}\S/);
+    assert.match(live[heading + 2]?.trimEnd() ?? '', /^ {2}.*matched\. ▍$/);
+    assert.ok(live.some((line) => line.includes('Thinking')), 'the status line is unchanged');
+
+    now += 14_200;
+    view.apply(event({ type: 'message.chunk', messageId: 'm', kind: 'text', text: 'Here it is.' }));
+    view.apply(event({ type: 'turn.ended', stopReason: 'end_turn', error: null, durationMs: 15_000 }));
+    await view.finish();
+    assert.deepEqual((await term.allLines()).slice(1), ['✻ Thought for 14s · Planning the site', '', 'Here it is.', '', '✓ 15s']);
+  });
+
   it('tints diffs at 256 colours, unified then split as the turn switches layout', async () => {
     const { term } = await play('tool-heavy', 100, 30, 'ansi256');
     assert.match(term.output(), /\u001b\[[0-9;]*48;5;\d+m/, 'a tinted row');
