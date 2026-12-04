@@ -3,7 +3,19 @@
 export interface DiffLine {
   readonly kind: 'context' | 'add' | 'remove';
   readonly text: string;
+  /** The line's number in the old text: set on context and removed lines. */
+  readonly oldLine?: number;
+  /** The line's number in the new text: set on context and added lines. */
+  readonly newLine?: number;
 }
+
+/** Where the texts start in their files: the first line's number on each side. */
+export interface DiffStart {
+  readonly old: number;
+  readonly new: number;
+}
+
+const FROM_THE_TOP: DiffStart = { old: 1, new: 1 };
 
 /**
  * Above this many cells in the comparison table (about 500 × 500 changed
@@ -23,8 +35,29 @@ const splitLines = (text: string): string[] => {
   return lines;
 };
 
-/** Lines of `oldText` (null for a new file) changed into `newText`, in order. */
-export const diffLines = (oldText: string | null, newText: string): DiffLine[] => {
+/**
+ * Lines of `oldText` (null for a new file) changed into `newText`, in order,
+ * numbered from `start` (an edit's snippet starts where it is in the file).
+ */
+export const diffLines = (oldText: string | null, newText: string, start: DiffStart = FROM_THE_TOP): DiffLine[] =>
+  numberLines(unnumberedDiff(oldText, newText), start);
+
+const numberLines = (lines: readonly DiffLine[], start: DiffStart): DiffLine[] => {
+  let oldLine = start.old;
+  let newLine = start.new;
+  return lines.map((line): DiffLine => {
+    switch (line.kind) {
+      case 'context':
+        return { ...line, oldLine: oldLine++, newLine: newLine++ };
+      case 'remove':
+        return { ...line, oldLine: oldLine++ };
+      case 'add':
+        return { ...line, newLine: newLine++ };
+    }
+  });
+};
+
+const unnumberedDiff = (oldText: string | null, newText: string): DiffLine[] => {
   const before = splitLines(oldText ?? '');
   const after = splitLines(newText);
 
@@ -102,61 +135,49 @@ export const diffStats = (lines: readonly DiffLine[]): DiffStats => ({
   removed: lines.filter((line) => line.kind === 'remove').length,
 });
 
-export interface DiffExcerpt {
-  readonly lines: readonly DiffLine[];
-  /** Changed lines left out of the excerpt. */
-  readonly moreChanges: number;
+/** A run of changes with the unchanged lines around them: `lines[start]` up to `lines[end]`. */
+export interface Hunk {
+  readonly start: number;
+  readonly end: number;
 }
 
 /**
- * The first changes, with `context` unchanged lines around each run of them,
- * at most `maxLines` lines in all.
+ * The hunks of a diff: each run of changes with up to `context` unchanged
+ * lines on either side, runs that close merged into one.
  */
-export const diffExcerpt = (lines: readonly DiffLine[], maxLines: number, context = 1): DiffExcerpt => {
-  const keep = new Array<boolean>(lines.length).fill(false);
+export const diffHunks = (lines: readonly DiffLine[], context: number): Hunk[] => {
+  const hunks: Hunk[] = [];
   lines.forEach((line, index) => {
     if (line.kind === 'context') {
       return;
     }
-    for (let near = Math.max(0, index - context); near <= Math.min(lines.length - 1, index + context); near++) {
-      keep[near] = true;
+    const start = Math.max(0, index - context);
+    const end = Math.min(lines.length, index + context + 1);
+    const last = hunks.at(-1);
+    if (last && start <= last.end) {
+      hunks[hunks.length - 1] = { start: last.start, end: Math.max(last.end, end) };
+    } else {
+      hunks.push({ start, end });
     }
   });
-
-  const excerpt: DiffLine[] = [];
-  let lastKept = -1;
-  for (let index = 0; index < lines.length && excerpt.length < maxLines; index++) {
-    if (!keep[index]) {
-      continue;
-    }
-    // A gap between two runs of changes ends the excerpt: one hunk only.
-    if (lastKept >= 0 && index !== lastKept + 1) {
-      break;
-    }
-    excerpt.push(lines[index]!);
-    lastKept = index;
-  }
-  // Context after the last change shown is only worth its row if a change follows.
-  while (excerpt.length > 0 && excerpt[excerpt.length - 1]!.kind === 'context' && excerpt.length === maxLines) {
-    excerpt.pop();
-  }
-
-  const shownChanges = excerpt.filter((line) => line.kind !== 'context').length;
-  const totalChanges = lines.filter((line) => line.kind !== 'context').length;
-  return { lines: excerpt, moreChanges: totalChanges - shownChanges };
+  return hunks;
 };
 
-const cache = new WeakMap<object, readonly DiffLine[]>();
+const cache = new WeakMap<object, { readonly start: DiffStart; readonly lines: readonly DiffLine[] }>();
 
 /**
- * `diffLines` for a tool's diff content, computed once per content object:
- * a running tool is formatted again on every spinner frame.
+ * `diffLines` for a tool's diff content, computed once per content object
+ * (and start): a running tool is formatted again on every spinner frame.
  */
-export const diffOf = (content: { readonly oldText: string | null; readonly newText: string }): readonly DiffLine[] => {
-  let lines = cache.get(content);
-  if (!lines) {
-    lines = diffLines(content.oldText, content.newText);
-    cache.set(content, lines);
+export const diffOf = (
+  content: { readonly oldText: string | null; readonly newText: string },
+  start: DiffStart = FROM_THE_TOP,
+): readonly DiffLine[] => {
+  const cached = cache.get(content);
+  if (cached && cached.start.old === start.old && cached.start.new === start.new) {
+    return cached.lines;
   }
+  const lines = diffLines(content.oldText, content.newText, start);
+  cache.set(content, { start, lines });
   return lines;
 };

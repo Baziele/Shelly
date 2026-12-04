@@ -7,7 +7,9 @@ import type {
   ToolContent,
 } from '../../protocol/schema.js';
 import { displayWidth, truncateEnd, truncateStart } from '../../render/text-width.js';
-import { diffExcerpt, diffOf, diffStats, type DiffLine } from './diff.js';
+import { languageForPath } from './code-highlight.js';
+import { diffOf, diffStats, type DiffStart } from './diff.js';
+import { foldRow, renderDiff, renderNewFile, type DiffLayoutSetting } from './diff-view.js';
 import { alignRight, fitLine, lineWidth, oneLine, sanitizeText, seg, wrapMessage, wrapText, type Line, type Segment } from './lines.js';
 
 /** Braille spinner, one frame per 80 ms. */
@@ -28,6 +30,8 @@ export interface FormatContext extends PathContext {
   readonly agentName: string;
   /** The spinner glyph to draw this frame. */
   readonly spinner: string;
+  /** How edits are laid out; `auto` when not given. */
+  readonly diffLayout?: DiffLayoutSetting;
 }
 
 // ─── Paths and titles ───────────────────────────────────────────────────────
@@ -118,7 +122,8 @@ export const tidyTitle = (title: string, context: PathContext): string => {
 // ─── Tool calls ─────────────────────────────────────────────────────────────
 
 const MAX_OUTPUT_LINES = 4;
-const MAX_DIFF_LINES = 8;
+/** Rows of an edit (or a new file) shown in the turn, before `… N more lines`. */
+const MAX_DIFF_ROWS = 12;
 const DETAIL_INDENT = '  ';
 const ERROR_PATTERN = /\b(error|failed|failure|fatal|exception|denied|not found|cannot|can't|unable)\b/i;
 
@@ -127,6 +132,20 @@ const textOf = (content: readonly ToolContent[]): string =>
 
 const diffsOf = (content: readonly ToolContent[]) =>
   content.flatMap((item) => (item.type === 'diff' ? [item] : []));
+
+/**
+ * Where the `index`th diff starts in its file, when the tool says: an
+ * agent reports each edited place as a location with its line, in the
+ * order of its diffs. An edit's first lines are the same in both versions
+ * (the change comes after them), so both sides start there.
+ */
+const diffStart = (tool: ToolCall, index: number): DiffStart | undefined => {
+  const diffs = diffsOf(tool.content);
+  const path = diffs[index]?.path;
+  const nth = diffs.slice(0, index).filter((diff) => diff.path === path).length;
+  const line = tool.locations.filter((location) => location.path === path && location.line !== null)[nth]?.line;
+  return line !== undefined && line !== null && line >= 1 ? { old: line, new: line } : undefined;
+};
 
 const nonEmptyLines = (text: string): string[] =>
   sanitizeText(text).split('\n').map((line) => line.trimEnd()).filter((line) => line.trim() !== '');
@@ -178,20 +197,6 @@ const toolSuffix = (tool: ToolCall): Segment[] => {
       return [];
   }
 };
-
-const formatDiffLine = (line: DiffLine, width: number): Line => {
-  switch (line.kind) {
-    case 'add':
-      return fitLine([seg(DETAIL_INDENT), seg('+ ', 'success'), seg(oneLineCode(line.text), 'success')], width);
-    case 'remove':
-      return fitLine([seg(DETAIL_INDENT), seg('- ', 'error'), seg(oneLineCode(line.text), 'error')], width);
-    case 'context':
-      return fitLine([seg(DETAIL_INDENT), seg('  ', 'muted'), seg(oneLineCode(line.text), 'muted')], width);
-  }
-};
-
-/** A code line for one row: control characters gone, tabs expanded, trailing space trimmed. */
-const oneLineCode = (text: string): string => sanitizeText(text).replace(/\n/g, ' ').trimEnd();
 
 /** Lines of a failed command's output worth showing: those that read like errors, and the last. */
 const FAILURE_PATTERN = /error|failed|fatal|exception/i;
@@ -274,14 +279,23 @@ export const formatTool = (tool: ToolCall, context: FormatContext, options: Tool
   const diffs = diffsOf(tool.content);
   if (diffs.length > 0) {
     const first = diffs[0]!;
-    const excerpt = diffExcerpt(diffOf(first), MAX_DIFF_LINES);
-    rows.push(...excerpt.lines.map((line) => formatDiffLine(line, width)));
-    const more = excerpt.moreChanges + diffs.slice(1).reduce((sum, diff) => {
+    const view = { width, language: languageForPath(first.path), maxRows: MAX_DIFF_ROWS, indent: DETAIL_INDENT.length };
+    let hidden: number;
+    if (first.oldText === null) {
+      const preview = renderNewFile(first.newText, view);
+      rows.push(...preview.rows);
+      hidden = preview.hiddenLines;
+    } else {
+      const diff = renderDiff(diffOf(first, diffStart(tool, 0)), { ...view, layout: context.diffLayout ?? 'auto' });
+      rows.push(...diff.rows);
+      hidden = diff.hiddenChanges;
+    }
+    hidden += diffs.slice(1).reduce((sum, diff) => {
       const stats = diffStats(diffOf(diff));
       return sum + stats.added + stats.removed;
     }, 0);
-    if (more > 0) {
-      rows.push([seg(`${DETAIL_INDENT}… ${plural(more, 'more changed line')}`, 'muted')]);
+    if (hidden > 0) {
+      rows.push(foldRow(hidden, DETAIL_INDENT.length));
     }
     return rows;
   }

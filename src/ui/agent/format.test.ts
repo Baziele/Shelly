@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { displayWidth } from '../../render/text-width.js';
 import type { ToolCall } from '../../protocol/schema.js';
-import { diffExcerpt, diffLines, diffStats } from './diff.js';
+import { diffHunks, diffLines, diffStats } from './diff.js';
 import {
   commandTitle,
   formatDuration,
@@ -73,7 +73,43 @@ describe('formatTool', () => {
       title: 'Edit /home/dev/app/a.ts',
       content: [{ type: 'diff', path: '/home/dev/app/a.ts', oldText: 'a\nb\nc\n', newText: 'a\nB\nc\nd\n', truncated: false }],
     }), context));
-    assert.deepEqual(lines, ['● Edit a.ts  +2 −1', '    a', '  - b', '  + B', '    c', '  + d']);
+    assert.deepEqual(lines.map((line) => line.trimEnd()), ['● Edit a.ts  +2 −1', '   1   a', '   2 - b', '   2 + B', '   3   c', '   4 + d']);
+  });
+
+  it('numbers an edit from where the agent says it is', () => {
+    const lines = texts(formatTool(tool({
+      kind: 'edit',
+      title: 'Edit /home/dev/app/a.ts',
+      locations: [{ path: '/home/dev/app/a.ts', line: 41 }],
+      content: [{ type: 'diff', path: '/home/dev/app/a.ts', oldText: 'a\nb\nc\n', newText: 'a\nB\nc\n', truncated: false }],
+    }), context));
+    assert.deepEqual(lines.slice(1).map((line) => line.trimEnd()), ['  41   a', '  42 - b', '  42 + B', '  43   c']);
+  });
+
+  it('shows a new file as its first lines, numbered, then how many more', () => {
+    const text = Array.from({ length: 20 }, (_, index) => `line ${index + 1}`).join('\n');
+    const lines = texts(formatTool(tool({
+      kind: 'edit',
+      title: 'Write /home/dev/app/notes.txt',
+      content: [{ type: 'diff', path: '/home/dev/app/notes.txt', oldText: null, newText: text, truncated: false }],
+    }), context));
+    assert.equal(lines[0], '● Write notes.txt  +20');
+    assert.equal(lines[1]!.trimEnd(), '   1   line 1');
+    assert.equal(lines[12]!.trimEnd(), '  12   line 12');
+    assert.equal(lines[13], '  … 8 more lines');
+    assert.equal(lines.length, 14);
+  });
+
+  it('folds a long edit after twelve rows, counting the changed lines left out', () => {
+    const before = Array.from({ length: 30 }, (_, index) => `l${index}`);
+    const after = before.map((line) => `${line}!`);
+    const lines = texts(formatTool(tool({
+      kind: 'edit',
+      title: 'Edit /home/dev/app/a.ts',
+      content: [{ type: 'diff', path: '/home/dev/app/a.ts', oldText: before.join('\n'), newText: after.join('\n'), truncated: false }],
+    }), { ...context, diffLayout: 'unified' }));
+    assert.equal(lines.length, 1 + 12 + 1);
+    assert.equal(lines.at(-1), '  … 48 more lines');
   });
 
   it('shows the first error line of a failed tool, in its own words', () => {
@@ -320,13 +356,29 @@ describe('diff', () => {
     assert.deepEqual(diffStats(diffLines(null, 'x\ny\n')), { added: 2, removed: 0 });
   });
 
-  it('excerpts the first hunk with a line of context and counts the rest', () => {
+  it('numbers old and new lines, from where the text starts', () => {
+    const lines = diffLines('a\nb\nc\n', 'a\nB\nx\nc\n', { old: 10, new: 10 });
+    assert.deepEqual(lines.map((line) => [line.kind, line.oldLine, line.newLine]), [
+      ['context', 10, 10],
+      ['remove', 11, undefined],
+      ['add', undefined, 11],
+      ['add', undefined, 12],
+      ['context', 12, 13],
+    ]);
+    assert.equal(diffLines(null, 'x\n')[0]!.newLine, 1);
+  });
+
+  it('groups changes into hunks with context, merging close ones', () => {
     const before = Array.from({ length: 30 }, (_, index) => `l${index}`);
     const after = [...before];
     after[2] = 'changed';
-    after[20] = 'also changed';
-    const excerpt = diffExcerpt(diffLines(before.join('\n'), after.join('\n')), 8);
-    assert.deepEqual(excerpt.lines.map((line) => line.text), ['l1', 'l2', 'changed', 'l3']);
-    assert.equal(excerpt.moreChanges, 2);
+    after[5] = 'near';
+    after[20] = 'far';
+    const lines = diffLines(before.join('\n'), after.join('\n'));
+    const hunks = diffHunks(lines, 2).map(({ start, end }) => lines.slice(start, end).map((line) => `${line.kind[0]}${line.text}`));
+    assert.deepEqual(hunks, [
+      ['cl0', 'cl1', 'rl2', 'achanged', 'cl3', 'cl4', 'rl5', 'anear', 'cl6', 'cl7'],
+      ['cl18', 'cl19', 'rl20', 'afar', 'cl21', 'cl22'],
+    ]);
   });
 });
