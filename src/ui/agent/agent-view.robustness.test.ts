@@ -221,8 +221,8 @@ describe('a resize mid-stream', () => {
     for (const n of [1, 2, 3]) {
       assert.ok(text.includes(`Paragraph ${n} explains a part of the change in a sentence long enough to wrap.`), `Paragraph ${n} lost or cut:\n${lines.join('\n')}`);
     }
-    assert.equal(lines.filter((line) => line.includes('$ pnpm test')).length, 1, lines.join('\n'));
-    assert.ok(lines.some((line) => line.includes('$ sleep 10')), lines.join('\n'));
+    assert.equal(lines.filter((line) => /\$ Ran +pnpm test/.test(line)).length, 1, lines.join('\n'));
+    assert.ok(lines.some((line) => /\$ Ran +sleep 10/.test(line)), lines.join('\n'));
     const twice = lines.filter((line, index) => line.trim() !== '' && lines.some((other, at) => at !== index && other.startsWith(line) && (other !== line || at < index)));
     assert.ok(twice.length <= liveRows, `more than the live rows show twice:\n${lines.join('\n')}`);
     assert.ok(!lines.some((line) => /esc background/.test(line)), `the status line left behind:\n${lines.join('\n')}`);
@@ -280,6 +280,8 @@ describe('a resize mid-stream', () => {
     const { term, view } = await setup(90, 16);
     view.apply(event({ type: 'message.chunk', messageId: 'm', kind: 'text', text: paragraphs }));
     view.apply(event({ type: 'tool.updated', tool: { id: 'b', title: 'sleep 10', kind: 'execute', status: 'completed', locations: [], content: [] } }));
+    // Something after the tool ends its run, so it goes to scrollback and only the status line stays.
+    view.apply(event({ type: 'notice', level: 'info', text: 'Saved.' }));
     await waitForScreen(term, (lines) => lines.some((line) => line.includes('esc background')));
     await settle(term);
     term.resize(50, 16);
@@ -301,7 +303,7 @@ describe('a resize mid-stream', () => {
     for (const n of [1, 2, 3]) {
       assert.equal(lines.filter((line) => line.startsWith(`Paragraph ${n} `)).length, 1, `Paragraph ${n} lost or doubled:\n${lines.join('\n')}`);
     }
-    assert.equal(lines.filter((line) => line.includes('$ sleep 10')).length, 1, lines.join('\n'));
+    assert.equal(lines.filter((line) => /\$ Ran +sleep 10/.test(line)).length, 1, lines.join('\n'));
     assert.ok(!lines.some((line) => /esc background|Running/.test(line)), lines.join('\n'));
   });
 
@@ -317,7 +319,7 @@ describe('a resize mid-stream', () => {
     await endTurn(view);
     const lines = await term.logicalLines();
     assert.equal(lines.filter((line) => line.startsWith('漢字漢字')).length, 1, `committed before the resize, so never twice:\n${lines.join('\n')}`);
-    assert.ok(lines.some((line) => line.includes('$ sleep 10')), lines.join('\n'));
+    assert.ok(lines.some((line) => /\$ Ran +sleep 10/.test(line)), lines.join('\n'));
     assert.ok(!lines.some((line) => /esc background/.test(line)), lines.join('\n'));
   });
 });
@@ -410,7 +412,7 @@ describe('teardown and early finish', () => {
     const lines = await term.allLines();
     assert.ok(lines.includes('First paragraph, complete.'), lines.join('\n'));
     assert.ok(lines.includes('Second paragraph, still stream'), lines.join('\n'));
-    assert.ok(lines.includes('◼ $ make'), lines.join('\n'));
+    assert.ok(lines.some((line) => /^◼ \$ Ran +make +stopped$/.test(line)), lines.join('\n'));
   });
 });
 

@@ -8,6 +8,7 @@ import type { ThreadEvent } from '../../protocol/schema.js';
 import type { ColorDepth } from '../../render/sgr.js';
 import { HeadlessRenderer } from '../headless-renderer.js';
 import { AgentView, type AgentAction } from './agent-view.js';
+import type { DiffLayoutSetting } from './diff-view.js';
 
 const ECHO = '~/acme-web $ :: ';
 
@@ -23,10 +24,10 @@ let current: AgentView | undefined;
 let clockOffset = 0;
 const clock = (): number => Date.now() + clockOffset;
 
-const setup = async (cols: number, rows: number, prompt: string, depth: ColorDepth = 'ansi256'): Promise<Setup> => {
+const setup = async (cols: number, rows: number, prompt: string, depth: ColorDepth = 'ansi256', diffLayout?: DiffLayoutSetting): Promise<Setup> => {
   const term = new EmulatedTerminal(cols, rows);
   term.write(`${ECHO}${prompt}\r\n`);
-  const view = new AgentView(term, depth, { agentName: 'claude', cwd: '/home/dev/acme-web', home: '/home/dev', now: clock });
+  const view = new AgentView(term, depth, { agentName: 'claude', cwd: '/home/dev/acme-web', home: '/home/dev', now: clock, ...(diffLayout ? { diffLayout } : {}) });
   current = view;
   const actions: AgentAction[] = [];
   view.onAction((action) => actions.push(action));
@@ -34,9 +35,9 @@ const setup = async (cols: number, rows: number, prompt: string, depth: ColorDep
   return { term, view, actions };
 };
 
-const play = async (name: string, cols: number, rows: number, depth: ColorDepth = 'ansi256', speed = 25) => {
+const play = async (name: string, cols: number, rows: number, depth: ColorDepth = 'ansi256', speed = 25, diffLayout?: DiffLayoutSetting) => {
   const fixture = loadFixture(name);
-  const context = await setup(cols, rows, fixture.prompt, depth);
+  const context = await setup(cols, rows, fixture.prompt, depth, diffLayout);
   await playFixture(context.view, fixture, speed);
   await context.view.finish();
   return context;
@@ -77,24 +78,23 @@ describe('AgentView', { timeout: 30_000 }, () => {
     assert.deepEqual(await term.cursor(), { row: 20, col: 1 }, 'the cursor waits on a fresh line below everything');
   });
 
-  it('commits tool calls with their detail, in order, and the summary last', async () => {
+  it('commits steps with their detail and bundles folded, in order, and the summary last', async () => {
     const { term } = await play('tool-heavy', 100, 30);
     const lines = await term.allLines();
     const expected = [
-      '✗ $ pnpm test',
-      '● Read src/pages/Profile.tsx · 87 lines',
-      '● Read src/profile/profile.test.ts · 40 lines',
-      '● grep -rn "fetchUser(" src · 3 results',
-      '· Context compacted: 48k tokens → 12k',
-      '● Edit src/pages/Profile.tsx  +4 −1',
-      '● Write src/pages/NotFound.tsx  +16',
-      '● Edit src/profile/profile.test.ts  +8 −2',
-      '● $ pnpm test --filter profile',
-      '! Settings.tsx also calls fetchUser() without a check; not changed.',
-      '✓ 21s · 8 tools',
+      /^✗ \$ Ran {6}pnpm test +\d+\.\ds$/,
+      /^ {2}│ → TypeError: Cannot read properties of undefined/,
+      /^▸ 3 steps {2}read Profile\.tsx, profile\.test\.ts · searched "fetchUser\(" +\d+\.\ds$/,
+      /^· Context compacted: 48k tokens → 12k$/,
+      /^✓ ~ Edited {3}src\/pages\/Profile\.tsx +\+4 −1$/,
+      /^ {2}41 \+ {5}return <NotFound id=\{id\} \/>;/,
+      /^▸ 4 steps {2}ran ls, pnpm · wrote NotFound\.tsx · edited profile\.test\.ts +\+24 −2 {3}\d+\.\ds$/,
+      /^! Settings\.tsx also calls fetchUser\(\) without a check; not changed\.$/,
+      /^✓ 21s · 9 tools$/,
     ];
-    const positions = expected.map((line) => lines.indexOf(line));
+    const positions = expected.map((pattern) => lines.findIndex((line) => pattern.test(line)));
     assert.ok(positions.every((position) => position >= 0), `missing rows:\n${lines.join('\n')}`);
+    assert.ok(!lines.some((line) => /name: 'Ada'|Nobody has the id/.test(line)), `a folded bundle's edits reached scrollback:\n${lines.join('\n')}`);
     assert.deepEqual(positions, [...positions].sort((a, b) => a - b), 'rows are in event order');
     assert.equal(lines[0], `${ECHO}run the tests and fix what fails`, 'the echoed request is untouched');
     assert.ok(!lines.some((line) => /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/.test(line)), 'no spinner is left behind');
@@ -124,11 +124,11 @@ describe('AgentView', { timeout: 30_000 }, () => {
     const lines = await term.allLines();
     const rows = [
       /^✻ Thought (?:briefly|for \d+s) · Planning the fix$/,
-      /^✗ \$ pnpm test$/,
+      /^✗ \$ Ran {6}pnpm test +\d+\.\ds$/,
       /^One test fails/,
       /^· Context compacted/,
       /^✻ Thought (?:briefly|for \d+s) · Deciding on the fix$/,
-      /^● Edit src\/pages\/Profile\.tsx/,
+      /^✓ ~ Edited {3}src\/pages\/Profile\.tsx/,
     ];
     const positions = rows.map((pattern) => lines.findIndex((line) => pattern.test(line)));
     assert.ok(positions.every((position) => position >= 0), `missing rows:\n${lines.join('\n')}`);
@@ -161,14 +161,17 @@ describe('AgentView', { timeout: 30_000 }, () => {
     assert.deepEqual((await term.allLines()).slice(1), ['✻ Thought for 14s · Planning the site', '', 'Here it is.', '', '✓ 15s']);
   });
 
-  it('tints diffs at 256 colours, unified then split as the turn switches layout', async () => {
+  it('tints diffs at 256 colours, in the layout asked for', async () => {
     const { term } = await play('tool-heavy', 100, 30, 'ansi256');
     assert.match(term.output(), /\u001b\[[0-9;]*48;5;\d+m/, 'a tinted row');
     const lines = await term.allLines();
     const unified = lines.find((line) => line.includes('return <ProfileCard user={user} />'));
     assert.match(unified ?? '', /^ {2}40 - {3}return <ProfileCard/, lines.join('\n'));
-    const split = lines.find((line) => line.includes("name: 'Ada' });"));
-    assert.match(split ?? '', /^ {3}23 - .*│ 23 \+ .*Ada Lovelac/, lines.join('\n'));
+    current?.destroy();
+    const split = await play('tool-heavy', 100, 30, 'ansi256', 25, 'split');
+    const splitLines = await split.term.allLines();
+    const row = splitLines.find((line) => line.includes('return <ProfileCard user={user} />'));
+    assert.match(row ?? '', /^ {3}40 - +return <ProfileCard user=\{user\} \/>; +│ 43 \+ +return <ProfileCard user=\{user\} showEmai/, splitLines.join('\n'));
   });
 
   it('draws a live edit again when Tab switches the layout', async () => {
@@ -203,8 +206,10 @@ describe('AgentView', { timeout: 30_000 }, () => {
       { type: 'answer', requestId: 'p2', optionId: 'reject' },
     ]);
     const lines = await term.allLines();
-    assert.ok(lines.includes('● $ rm -rf dist · allowed once'), lines.join('\n'));
-    assert.ok(lines.includes('✗ Delete package-lock.json · rejected'));
+    // Both steps are one bundle; the rejected one stays in sight under it.
+    const folded = lines.findIndex((line) => /^▸ 2 steps {2}ran rm · deleted package-lock\.json · 1 rejected +\d+\.\ds$/.test(line));
+    assert.ok(folded >= 0, lines.join('\n'));
+    assert.match(lines[folded + 1]?.trimEnd() ?? '', /^ {3}✗ {2}• Deleted {2}package-lock\.json +rejected$/);
     assert.ok(!lines.some((line) => line.includes('wants to')), 'the prompt collapsed');
   });
 

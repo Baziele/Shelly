@@ -3,7 +3,7 @@
   "cwd": "/home/dev/acme-web",
   "home": "/home/dev",
   "kind": "agent",
-  "description": "Summarized thinking with headings, tests run and fail, files are read and searched, more thinking, edits (unified, then split) and a new file, tests pass, notices.",
+  "description": "Summarized thinking with headings, tests run and fail (one step with its output), reads and a search in a bundle, more thinking, one edit on its own, then a bundle that writes a file (its end shown as it is written), edits a test and runs the tests; notices.",
   "prompt": "run the tests and fix what fails",
   "steps": [
     {
@@ -336,6 +336,17 @@
       }
     },
     {
+      "after": 300,
+      "stream": {
+        "turnId": "t1",
+        "messageId": "m3",
+        "kind": "text",
+        "text": "`Profile` hands `undefined` straight to the card. Fixing that first:",
+        "chunk": 6,
+        "every": 25
+      }
+    },
+    {
       "after": 400,
       "event": {
         "type": "tool.updated",
@@ -380,6 +391,53 @@
     },
     {
       "after": 300,
+      "stream": {
+        "turnId": "t1",
+        "messageId": "m4",
+        "kind": "text",
+        "text": "Now a page for a missing user, a test for it, and the tests again.",
+        "chunk": 6,
+        "every": 25
+      }
+    },
+    {
+      "after": 300,
+      "event": {
+        "type": "tool.updated",
+        "turnId": "t1",
+        "tool": {
+          "id": "tc9",
+          "title": "`ls src/pages`",
+          "kind": "execute",
+          "status": "in_progress",
+          "locations": [],
+          "content": []
+        }
+      }
+    },
+    {
+      "after": 200,
+      "event": {
+        "type": "tool.updated",
+        "turnId": "t1",
+        "tool": {
+          "id": "tc9",
+          "title": "`ls src/pages`",
+          "kind": "execute",
+          "status": "completed",
+          "locations": [],
+          "content": [
+            {
+              "type": "text",
+              "text": "Home.tsx\nProfile.tsx\nSettings.tsx\n",
+              "truncated": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "after": 150,
       "event": {
         "type": "tool.updated",
         "turnId": "t1",
@@ -399,7 +457,91 @@
       }
     },
     {
-      "after": 400,
+      "after": 300,
+      "event": {
+        "type": "tool.updated",
+        "turnId": "t1",
+        "tool": {
+          "id": "tc7",
+          "title": "Write /home/dev/acme-web/src/pages/NotFound.tsx",
+          "kind": "edit",
+          "status": "in_progress",
+          "locations": [
+            {
+              "path": "/home/dev/acme-web/src/pages/NotFound.tsx",
+              "line": null
+            }
+          ],
+          "content": [
+            {
+              "type": "diff",
+              "path": "/home/dev/acme-web/src/pages/NotFound.tsx",
+              "oldText": null,
+              "newText": "import { Link } from 'react-router-dom';\nimport styles from './NotFound.module.css';\n\n/** Shown for a profile id nobody has. */\nexport function NotFound({ id }: { id: string }) {\n",
+              "truncated": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "after": 280,
+      "event": {
+        "type": "tool.updated",
+        "turnId": "t1",
+        "tool": {
+          "id": "tc7",
+          "title": "Write /home/dev/acme-web/src/pages/NotFound.tsx",
+          "kind": "edit",
+          "status": "in_progress",
+          "locations": [
+            {
+              "path": "/home/dev/acme-web/src/pages/NotFound.tsx",
+              "line": null
+            }
+          ],
+          "content": [
+            {
+              "type": "diff",
+              "path": "/home/dev/acme-web/src/pages/NotFound.tsx",
+              "oldText": null,
+              "newText": "import { Link } from 'react-router-dom';\nimport styles from './NotFound.module.css';\n\n/** Shown for a profile id nobody has. */\nexport function NotFound({ id }: { id: string }) {\n  return (\n    <section className={styles.notFound}>\n      <h1>No such user</h1>\n      <p>\n        Nobody has the id <code>{id}</code>. They may have deleted their\n        account, or the link may be mistyped.\n",
+              "truncated": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "after": 280,
+      "event": {
+        "type": "tool.updated",
+        "turnId": "t1",
+        "tool": {
+          "id": "tc7",
+          "title": "Write /home/dev/acme-web/src/pages/NotFound.tsx",
+          "kind": "edit",
+          "status": "in_progress",
+          "locations": [
+            {
+              "path": "/home/dev/acme-web/src/pages/NotFound.tsx",
+              "line": null
+            }
+          ],
+          "content": [
+            {
+              "type": "diff",
+              "path": "/home/dev/acme-web/src/pages/NotFound.tsx",
+              "oldText": null,
+              "newText": "import { Link } from 'react-router-dom';\nimport styles from './NotFound.module.css';\n\n/** Shown for a profile id nobody has. */\nexport function NotFound({ id }: { id: string }) {\n  return (\n    <section className={styles.notFound}>\n      <h1>No such user</h1>\n      <p>\n        Nobody has the id <code>{id}</code>. They may have deleted their\n        account, or the link may be mistyped.\n      </p>\n      <Link to=\"/\" className=\"button\">Back home</Link>\n    </section>\n",
+              "truncated": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "after": 300,
       "event": {
         "type": "tool.updated",
         "turnId": "t1",
@@ -425,10 +567,6 @@
           ]
         }
       }
-    },
-    {
-      "after": 100,
-      "diffLayout": "split"
     },
     {
       "after": 300,

@@ -192,6 +192,13 @@ An item moves to scrollback once it and everything before it are final, so
 nothing already in scrollback ever needs to change. A long streamed answer
 moves there a markdown block at a time while the rest still streams.
 
+Consecutive tool calls are one item, a bundle (`bundle.ts`): it stays in the
+live region, unfolded with a row per step, while any of its steps runs or
+another may still join it (nothing else has followed it yet), then goes to
+scrollback folded, as one row that says what it did, with the rows of steps
+that failed under it. A tool call on its own draws as a single step with its
+details (output, diff) under it.
+
 Only committed rows end in a line feed. A repaint rewrites just the rows that
 changed and moves between live rows with cursor-down or IND (which scrolls
 exactly as a line feed does), so it writes no lines. Some terminals keep
