@@ -1,13 +1,15 @@
-import type { ThreadEvent, ThreadEventOf, ToolCall } from '../../protocol/schema.js';
+import type { ThreadEvent, ThreadEventOf } from '../../protocol/schema.js';
 import type { PaintRow } from '../../render/live-region.js';
 import type { ColorDepth } from '../../render/sgr.js';
 import { displayWidth, truncateEnd } from '../../render/text-width.js';
-import { formatSummary, formatToolSummary, relativeTime, UNKNOWN_AGENT, type FormatContext } from './format.js';
+import { Bundle } from './bundle.js';
+import { formatSummary, relativeTime, UNKNOWN_AGENT } from './format.js';
 import { fitLine, oneLine, seg, type Line } from './lines.js';
 import { lineToPaintRow } from './paint-line.js';
 import { layoutMarkdown, rowsToText } from './static-render.js';
+import { formatStepRow, type StepContext } from './steps.js';
 import { formatThoughtRow } from './thought.js';
-import { TurnModel } from './turn-model.js';
+import { TurnModel, type Item } from './turn-model.js';
 
 export interface HistoryOptions {
   readonly agentName: string;
@@ -21,15 +23,14 @@ export interface HistoryOptions {
   readonly colorDepth: ColorDepth;
   /** The answer is cut after this many rows. */
   readonly maxAnswerRows?: number;
-  /** Tool calls beyond this many are counted, not listed. */
-  readonly maxTools?: number;
+  /** The thoughts and steps above the answer are cut after this many rows. */
+  readonly maxStepRows?: number;
   readonly now?: number;
 }
 
 interface Exchange {
   prompt: string;
-  tools: ToolCall[];
-  /** The turn's events, from its start: replayed through a TurnModel for its thoughts. */
+  /** The turn's events, from its start: replayed through a TurnModel for its thoughts and steps. */
   events: ThreadEvent[];
   /** The last message of the turn: its answer. */
   answer: string;
@@ -40,13 +41,11 @@ interface Exchange {
 const lastExchange = (events: readonly ThreadEvent[]): Exchange | undefined => {
   let exchange: Exchange | undefined;
   let messageId: string | undefined;
-  const tools = new Map<string, ToolCall>();
   for (const event of events) {
     switch (event.type) {
       case 'turn.started':
-        exchange = { prompt: event.text, tools: [], events: [], answer: '', ended: undefined };
+        exchange = { prompt: event.text, events: [], answer: '', ended: undefined };
         messageId = undefined;
-        tools.clear();
         break;
       case 'message.chunk':
         if (!exchange || event.kind !== 'text') {
@@ -55,16 +54,6 @@ const lastExchange = (events: readonly ThreadEvent[]): Exchange | undefined => {
         // `replace`: the message's whole text so far, not more of it.
         exchange.answer = event.messageId === messageId && !event.replace ? exchange.answer + event.text : event.text;
         messageId = event.messageId;
-        break;
-      case 'tool.updated':
-        if (exchange) {
-          if (!tools.has(event.tool.id)) {
-            exchange.tools.push(event.tool);
-          } else {
-            exchange.tools[exchange.tools.findIndex((tool) => tool.id === event.tool.id)] = event.tool;
-          }
-          tools.set(event.tool.id, event.tool);
-        }
         break;
       case 'turn.ended':
         if (exchange) {
@@ -114,18 +103,66 @@ const headerRule = (options: HistoryOptions, now: number): Line => {
   ], options.width);
 };
 
+/** A piece of the steps section: its rows, and how many tool calls it shows. */
+interface Piece {
+  readonly lines: Line[];
+  readonly steps: number;
+}
+
+/**
+ * A turn's thoughts and tool calls as the live view leaves them in
+ * scrollback: a thought as its row, a lone tool as its step row (without
+ * its details), a run of tools as a folded bundle (with its failed steps
+ * under it). Text and notices between them are not shown, but split runs
+ * as they did live.
+ */
+const pieces = (items: readonly Item[], context: StepContext): Piece[] => items.flatMap((item): Piece[] => {
+  if (item.kind === 'block') {
+    return item.block.kind === 'thought' ? [{ lines: [formatThoughtRow(item.block.text, undefined, context.width)], steps: 0 }] : [];
+  }
+  const lines = item.tools.length === 1 ? [formatStepRow(item.tools[0]!, context)] : new Bundle(item.tools, false).folded(context);
+  return [{ lines, steps: item.tools.length }];
+});
+
+/**
+ * The pieces' rows, cut after whole pieces to `maxRows`, the rest counted:
+ * `… 3 more steps`. Cutting a row short of the limit beats a lone row
+ * after the note.
+ */
+const cutPieces = (shown: readonly Piece[], maxRows: number): Line[] => {
+  const all = shown.flatMap((piece) => piece.lines);
+  if (all.length <= maxRows + 1) {
+    return all;
+  }
+  const lines: Line[] = [];
+  let index = 0;
+  while (index < shown.length && lines.length + shown[index]!.lines.length <= maxRows) {
+    lines.push(...shown[index++]!.lines);
+  }
+  if (index === 0) {
+    // A piece taller than the whole section (a bundle with many failed steps): its top.
+    lines.push(...shown[index++]!.lines.slice(0, maxRows));
+  }
+  const rest = shown.slice(index);
+  const steps = rest.reduce((sum, piece) => sum + piece.steps, 0);
+  const more = steps > 0 ? `${steps} more step${steps === 1 ? '' : 's'}` : `${rest.length} more thought${rest.length === 1 ? '' : 's'}`;
+  lines.push([seg(`… ${more}`, 'muted')]);
+  return lines;
+};
+
 /**
  * A past exchange printed statically, for when the user switches to an old
- * thread: a header rule, the request, one row per tool call, and the answer
- * cut to about 20 rows. Returns text ready to write to the terminal, each
- * row ending in CRLF.
+ * thread: a header rule, the request, its thoughts and steps as the live
+ * view left them (cut to about 12 rows), and the answer cut to about 20
+ * rows. Stored events carry no times, so thoughts and steps show none.
+ * Returns text ready to write to the terminal, each row ending in CRLF.
  */
 export const renderHistory = async (events: readonly ThreadEvent[], options: HistoryOptions): Promise<string> => {
   const now = options.now ?? Date.now();
   const maxAnswerRows = options.maxAnswerRows ?? 20;
-  const maxTools = options.maxTools ?? 6;
+  const maxStepRows = options.maxStepRows ?? 12;
   const agentName = oneLine(options.agentName) || UNKNOWN_AGENT;
-  const context: FormatContext = { cwd: options.cwd, home: options.home, width: options.width, agentName, spinner: '·' };
+  const context: StepContext = { cwd: options.cwd, home: options.home, width: options.width, agentName, spinner: '·', now, untimed: true };
   const rows: PaintRow[] = [lineToPaintRow(headerRule({ ...options, agentName }, now))];
   const exchange = lastExchange(events);
   if (!exchange) {
@@ -135,28 +172,12 @@ export const renderHistory = async (events: readonly ThreadEvent[], options: His
 
   rows.push(lineToPaintRow(fitLine([seg(':: ', 'accent', { bold: true }), seg(oneLine(exchange.prompt))], options.width)));
 
-  const shownTools = exchange.tools.length > maxTools ? exchange.tools.slice(0, maxTools - 1) : exchange.tools;
-  // Tool calls with the thoughts between them, in order, up to the last tool shown when some are cut.
-  // The thoughts are the live view's: the turn's events go through the same TurnModel.
+  // The turn's events go through the live view's TurnModel, so its thoughts and runs of tools are the same.
   const model = new TurnModel();
   exchange.events.forEach((event) => model.apply(event));
-  let toolsShown = 0;
-  for (const block of model.blocks) {
-    if (block.kind === 'thought') {
-      rows.push(lineToPaintRow(formatThoughtRow(block.text, undefined, options.width), options.colorDepth));
-      continue;
-    }
-    if (block.kind !== 'tool') {
-      continue;
-    }
-    if (toolsShown === shownTools.length) {
-      break;
-    }
-    rows.push(lineToPaintRow(formatToolSummary(shownTools[toolsShown++]!, context)));
-  }
-  if (shownTools.length < exchange.tools.length) {
-    rows.push(lineToPaintRow([seg(`  … ${exchange.tools.length - shownTools.length} more tool calls`, 'muted')]));
-  }
+  const steps = cutPieces(pieces(model.items(), context), maxStepRows);
+  rows.push(...steps.map((line) => lineToPaintRow(fitLine(line, options.width), options.colorDepth)));
+  const toolCount = model.blocks.filter((block) => block.kind === 'tool').length;
 
   if (exchange.answer.trim()) {
     const answer = await layoutAnswerStart(exchange.answer, options.width, maxAnswerRows + 1, options.colorDepth);
@@ -173,7 +194,7 @@ export const renderHistory = async (events: readonly ThreadEvent[], options: His
 
   if (exchange.ended) {
     rows.push([]);
-    const summary = formatSummary(exchange.ended, { toolCount: exchange.tools.length, produced: exchange.tools.length > 0 || exchange.answer.trim() !== '', noticed: false }, context);
+    const summary = formatSummary(exchange.ended, { toolCount, produced: toolCount > 0 || exchange.answer.trim() !== '', noticed: false }, context);
     rows.push(...summary.map((line) => lineToPaintRow(line, options.colorDepth)));
   }
   return rowsToText(rows, options.colorDepth);

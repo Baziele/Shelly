@@ -110,9 +110,9 @@ export class Bundle {
     ];
 
     const delta = deltaSegments(totals.added, totals.removed);
-    const time = seg(stepTime(totals.ms), 'muted');
+    const time: Line = context.untimed ? [] : [seg(stepTime(totals.ms), 'muted')];
     // The totals give way first when the row is narrow, then the time.
-    const candidates: Line[] = [[...delta, ...(delta.length > 0 ? [seg('   ')] : []), time], [time], []];
+    const candidates: Line[] = [[...delta, ...(delta.length > 0 && time.length > 0 ? [seg('   ')] : []), ...time], time, []];
     const fixed = lineWidth(label) + lineWidth(notes);
     const right = candidates.find((candidate) => width - fixed - lineWidth(candidate) - 2 >= MIN_SUMMARY) ?? [];
     const room = Math.max(1, width - fixed - (right.length > 0 ? lineWidth(right) + 2 : 0));

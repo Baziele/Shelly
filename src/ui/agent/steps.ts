@@ -353,8 +353,11 @@ const PERMISSION_NOTE = {
   reject_always: 'always rejected',
 } as const;
 
-/** What a step came to, for the right edge: `+5 −2`, `38 lines`, `4 matches`, `✓ 0.4s`. */
-export const stepMeta = (block: ToolBlock, info: StepInfo, now: number): Segment[] => {
+/**
+ * What a step came to, for the right edge: `+5 −2`, `38 lines`, `4 matches`, `✓ 0.4s`.
+ * `now` undefined: no times are known, and none is shown.
+ */
+export const stepMeta = (block: ToolBlock, info: StepInfo, now: number | undefined): Segment[] => {
   if (block.stopped) {
     return [seg('stopped', 'muted')];
   }
@@ -366,7 +369,7 @@ export const stepMeta = (block: ToolBlock, info: StepInfo, now: number): Segment
     return [seg(PERMISSION_NOTE[block.permission!], 'muted')];
   }
   const { status } = block.tool;
-  const time = stepTime(toolDuration(block, now));
+  const time = now === undefined ? undefined : stepTime(toolDuration(block, now));
   let meta: Segment[] = [];
   switch (info.kind) {
     case 'write':
@@ -384,10 +387,10 @@ export const stepMeta = (block: ToolBlock, info: StepInfo, now: number): Segment
       meta = info.count !== undefined ? [seg(`${info.count} ${info.count === 1 ? 'match' : 'matches'}`, 'muted')] : [];
       break;
     case 'execute':
-      meta = status === 'completed' ? [seg(`✓ ${time}`, 'muted')] : status === 'pending' ? [] : [seg(time, 'muted')];
+      meta = status === 'pending' || time === undefined ? [] : [seg(status === 'completed' ? `✓ ${time}` : time, 'muted')];
       break;
     default:
-      meta = status === 'pending' ? [] : [seg(time, 'muted')];
+      meta = status === 'pending' || time === undefined ? [] : [seg(time, 'muted')];
   }
   return [...meta, ...note];
 };
@@ -409,6 +412,8 @@ export const onBackground = (line: Line, bg: Rgb): Line => line.map((segment) =>
 export interface StepContext extends FormatContext {
   /** The time now, for the durations of running steps. */
   readonly now: number;
+  /** No times are known (history: stored events carry none): steps and bundles show none. */
+  readonly untimed?: boolean;
 }
 
 /** The body of a step's row (status, glyph, verb, target), and its meta, for laying out. */
@@ -421,7 +426,7 @@ const stepParts = (block: ToolBlock, context: StepContext, statusGap: string): {
     : [seg(info.verb, block.tool.status === 'pending' ? 'muted' : undefined)];
   return {
     left: [statusGlyph(block, context.spinner), seg(statusGap), glyph, seg(' '), ...verb, ...info.target],
-    right: stepMeta(block, info, context.now),
+    right: stepMeta(block, info, context.untimed ? undefined : context.now),
   };
 };
 
