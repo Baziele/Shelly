@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { displayWidth } from '../../render/text-width.js';
-import { lineText, lineWidth } from './lines.js';
+import { lineText, lineWidth, type Line } from './lines.js';
 import { resolveColors } from './palette.js';
 import {
   formatLiveThought,
+  formatOpenThought,
+  OPEN_THOUGHT_ROWS,
   formatThoughtRow,
   isBlankThought,
   liveThought,
@@ -214,5 +216,25 @@ describe('formatLiveThought', () => {
     assert.match(more.at(-1)!.map((segment) => segment.text).join(''), /some more\. ▍$/, 'new text is parsed again');
     const narrower = formatLiveThought(text, 40, 2, 'truecolor', block);
     assert.ok(narrower.every((line) => line.map((segment) => segment.text).join('').length <= 40), 'and a new width');
+  });
+});
+
+describe('formatOpenThought', () => {
+  const text = (lines: Line[]): string[] => lines.map((line) => line.map((segment) => segment.text).join(''));
+
+  it('shows the row, then the text muted and in italics, without the heading the row already says', () => {
+    const lines = formatOpenThought('**Planning**\n\nFirst *this*.\n\n\n**Then**\nthat `code`.', 500, 40);
+    assert.deepEqual(text(lines), ['✻ Thought briefly · Planning', '  First this.', '', '  Then', '  that code.']);
+    assert.ok(lines.slice(1).flat().filter((segment) => segment.text.trim() !== '').every((segment) => segment.tone === 'muted'));
+    assert.ok(lines[1]!.some((segment) => segment.italic));
+  });
+
+  it('wraps to the width and stops at 20 rows, counting the rest', () => {
+    const long = Array.from({ length: 25 }, (_, index) => `Line ${index}`).join('\n');
+    const lines = text(formatOpenThought(long, 3000, 30));
+    assert.equal(lines.length, 1 + OPEN_THOUGHT_ROWS + 1);
+    assert.equal(lines.at(-1), '  … 5 more lines');
+    const wrapped = text(formatOpenThought(`Intro.\n\n${'word '.repeat(20)}`, 3000, 20));
+    assert.ok(wrapped.every((line) => line.length <= 20), wrapped.join('\n'));
   });
 });

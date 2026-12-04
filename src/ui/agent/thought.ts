@@ -112,7 +112,13 @@ const OPEN_INDENT = 2;
 /** A thought's text as rows to read: markdown dropped, wrapped, paragraphs kept apart by one blank row. */
 const thoughtBody = (text: string, width: number): string[] => {
   const rows: string[] = [];
-  for (const line of stripMarkdown(text).split('\n')) {
+  const lines = text.split('\n');
+  // The heading it opens with is the headline on the row above: not said twice.
+  const first = lines.findIndex((line) => line.trim() !== '');
+  if (first >= 0 && headingOf(lines[first]!) !== undefined && headingOf(lines[first]!) === thoughtHeadline(text)) {
+    lines.splice(0, first + 1);
+  }
+  for (const line of stripMarkdown(lines.join('\n')).split('\n')) {
     const plain = oneLine(line);
     if (plain === '') {
       if (rows.length > 0 && rows.at(-1) !== '') {
