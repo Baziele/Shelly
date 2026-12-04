@@ -175,6 +175,20 @@ describe('a bundle, folded', () => {
     assert.equal(note?.tone, 'error');
     assert.equal(rows[2]!.find((segment) => segment.text.startsWith('Error'))?.tone, 'error');
   });
+
+  it('shows no times when none are known, as in history', () => {
+    const untimed = { ...context(100), untimed: true };
+    assert.equal(text(cpuBundle().folded(untimed))[0], '▸ 5 steps  ran mkdir · read package.json · wrote isa.js, style.css, index.html                  +272');
+    assert.equal(text(new Bundle([read('a.ts'), read('b.ts')], false).folded({ ...context(60), untimed: true }))[0], '▸ 2 steps  read a.ts, b.ts');
+    const rows = [run('pnpm test'), run('pnpm lint', { start: 0, end: undefined }), step({ title: 'Load skill: docs', kind: 'other' }), read('a.ts')]
+      .map((block) => lineText(formatStepRow(block, { ...context(60), untimed: true })).trimEnd());
+    assert.deepEqual(rows, [
+      '✓ $ Ran      pnpm test',
+      '⠋ $ Ran      pnpm lint',
+      '✓ • Load skill: docs',
+      '✓ ◎ Read     a.ts                                   38 lines',
+    ]);
+  });
 });
 
 describe('a bundle, unfolded while it runs', () => {
