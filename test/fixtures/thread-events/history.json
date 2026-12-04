@@ -17,6 +17,16 @@
       }
     },
     {
+      "stream": {
+        "turnId": "t1",
+        "messageId": "th1",
+        "kind": "thought",
+        "text": "**Checking the Vite config**\n\nA port of 3001 usually means 3000 was taken, or the config says so. I'll read `vite.config.ts` first.",
+        "chunk": 40,
+        "every": 0
+      }
+    },
+    {
       "after": 0,
       "event": {
         "type": "tool.updated",
@@ -35,6 +45,16 @@
             }
           ]
         }
+      }
+    },
+    {
+      "event": {
+        "type": "message.chunk",
+        "turnId": "t1",
+        "messageId": "th2",
+        "kind": "thought",
+        "text": "The config does not set a port, so something must already hold 3000. Checking with lsof will say what.",
+        "replace": true
       }
     },
     {

@@ -29,9 +29,11 @@ describe('renderHistory', () => {
     const lines = await shown(await renderHistory(fixtureEvents(fixture, now), options(100)), 100);
     assert.match(lines[0]!, /^── “why does the dev server start on 3001” · claude · 2h ago ─+$/);
     assert.equal(lines[0]!.length, 100);
-    assert.deepEqual(lines.slice(1, 5), [
+    assert.deepEqual(lines.slice(1, 7), [
       ':: why does the dev server start on port 3001?',
+      '✻ Thought · Checking the Vite config',
       '● Read vite.config.ts',
+      '✻ Thought · The config does not set a port, so something must already hold 3000',
       '● $ lsof -i :3000',
       '● Edit vite.config.ts  +1 −1',
     ]);
@@ -64,6 +66,27 @@ describe('renderHistory', () => {
     const lines = await shown(await renderHistory(events, options(60)), 60);
     assert.ok(lines.includes('Hello'), lines.join('\n'));
     assert.ok(!lines.some((line) => line.includes('HelHello')));
+  });
+
+  it('shows thoughts between tool calls up to the last tool shown, and none that are blank', async () => {
+    const tool = (seq: number, id: string): ThreadEvent =>
+      ({ seq, type: 'tool.updated', turnId: 't', tool: { id, title: `tool ${id}`, kind: 'other', status: 'completed', locations: [], content: [] } });
+    const thought = (seq: number, messageId: string, text: string): ThreadEvent =>
+      ({ seq, type: 'message.chunk', turnId: 't', messageId, kind: 'thought', text });
+    const events: ThreadEvent[] = [
+      { seq: 1, type: 'turn.started', turnId: 't', text: 'go', at: now - 5000 },
+      thought(2, 'th0', ''),
+      thought(3, 'th1', '**First'),
+      thought(4, 'th1', ' look**\n\nHm.'),
+      tool(5, 'a'),
+      tool(6, 'b'),
+      thought(7, 'th2', 'After b.'),
+      tool(8, 'c'),
+      thought(9, 'th3', 'Never shown.'),
+      tool(10, 'd'),
+    ];
+    const lines = await shown(await renderHistory(events, { ...options(60), maxTools: 3 }), 60);
+    assert.deepEqual(lines.slice(1), [':: go', '✻ Thought · First look', '● tool a', '● tool b', '✻ Thought · After b', '  … 2 more tool calls']);
   });
 
   it('says so when a thread has no exchange yet', async () => {

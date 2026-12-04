@@ -6,6 +6,7 @@ import { formatSummary, formatToolSummary, relativeTime, UNKNOWN_AGENT, type For
 import { fitLine, oneLine, seg, type Line } from './lines.js';
 import { lineToPaintRow } from './paint-line.js';
 import { layoutMarkdown, rowsToText } from './static-render.js';
+import { formatThoughtRow, isBlankThought } from './thought.js';
 
 export interface HistoryOptions {
   readonly agentName: string;
@@ -24,9 +25,13 @@ export interface HistoryOptions {
   readonly now?: number;
 }
 
+/** A tool call or a thought, in the order the turn showed them. */
+type Step = { readonly type: 'tool'; readonly id: string } | { readonly type: 'thought'; readonly messageId: string; text: string };
+
 interface Exchange {
   prompt: string;
   tools: ToolCall[];
+  steps: Step[];
   /** The last message of the turn: its answer. */
   answer: string;
   ended: ThreadEventOf<'turn.ended'> | undefined;
@@ -40,11 +45,23 @@ const lastExchange = (events: readonly ThreadEvent[]): Exchange | undefined => {
   for (const event of events) {
     switch (event.type) {
       case 'turn.started':
-        exchange = { prompt: event.text, tools: [], answer: '', ended: undefined };
+        exchange = { prompt: event.text, tools: [], steps: [], answer: '', ended: undefined };
         messageId = undefined;
         tools.clear();
         break;
       case 'message.chunk':
+        if (exchange && event.kind === 'thought') {
+          const last = exchange.steps.at(-1);
+          const thought = last?.type === 'thought' && last.messageId === event.messageId
+            ? last
+            : exchange.steps.find((step) => step.type === 'thought' && step.messageId === event.messageId && event.replace);
+          if (thought?.type === 'thought') {
+            thought.text = event.replace ? event.text : thought.text + event.text;
+          } else {
+            exchange.steps.push({ type: 'thought', messageId: event.messageId, text: event.text });
+          }
+          break;
+        }
         if (!exchange || event.kind !== 'text') {
           break;
         }
@@ -56,6 +73,7 @@ const lastExchange = (events: readonly ThreadEvent[]): Exchange | undefined => {
         if (exchange) {
           if (!tools.has(event.tool.id)) {
             exchange.tools.push(event.tool);
+            exchange.steps.push({ type: 'tool', id: event.tool.id });
           } else {
             exchange.tools[exchange.tools.findIndex((tool) => tool.id === event.tool.id)] = event.tool;
           }
@@ -131,8 +149,19 @@ export const renderHistory = async (events: readonly ThreadEvent[], options: His
   rows.push(lineToPaintRow(fitLine([seg(':: ', 'accent', { bold: true }), seg(oneLine(exchange.prompt))], options.width)));
 
   const shownTools = exchange.tools.length > maxTools ? exchange.tools.slice(0, maxTools - 1) : exchange.tools;
-  for (const tool of shownTools) {
-    rows.push(lineToPaintRow(formatToolSummary(tool, context)));
+  // Tool calls with the thoughts between them, in order, up to the last tool shown when some are cut.
+  let toolsShown = 0;
+  for (const step of exchange.steps) {
+    if (step.type === 'thought') {
+      if (!isBlankThought(step.text)) {
+        rows.push(lineToPaintRow(formatThoughtRow(step.text, undefined, options.width), options.colorDepth));
+      }
+      continue;
+    }
+    if (toolsShown === shownTools.length) {
+      break;
+    }
+    rows.push(lineToPaintRow(formatToolSummary(shownTools[toolsShown++]!, context)));
   }
   if (shownTools.length < exchange.tools.length) {
     rows.push(lineToPaintRow([seg(`  … ${exchange.tools.length - shownTools.length} more tool calls`, 'muted')]));
@@ -142,7 +171,7 @@ export const renderHistory = async (events: readonly ThreadEvent[], options: His
     const answer = await layoutAnswerStart(exchange.answer, options.width, maxAnswerRows + 1, options.colorDepth);
     // Cutting a row short of the limit beats a lone row after the note.
     const cut = answer.totalRows > maxAnswerRows + 1 ? maxAnswerRows : answer.totalRows;
-    if (shownTools.length > 0) {
+    if (rows.length > 2) {
       rows.push([]);
     }
     rows.push(...answer.rows.slice(0, cut));
